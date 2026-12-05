@@ -1,0 +1,2655 @@
+# SlotSync UM - Complete Backend (Single-File Bundle)
+
+Java 21 + Spring Boot 3.3.5 REST API for an automated group schedule and campus study-room optimizer for Universiti Malaya.
+This file contains every project file in full. Each file starts with a heading `FILE: <relative/path>` followed by a fenced code block with its exact content.
+To rebuild the project: create the folder structure and paste each block into the file at its `FILE:` path, then run `mvn spring-boot:run`.
+
+## Quick reference
+- **Build:** `mvn spring-boot:run` (needs `ILMU_API_KEY` env var) or `mvn spring-boot:run -Dspring-boot.run.profiles=h2` for H2 in-memory DB (no Postgres needed).
+- **AI endpoint:** OpenAI-compatible ILMU Console API, base URL via `ilmu.api.base-url` (default https://api.ilmu.ai/v1), key via `ilmu.api.key` / env `ILMU_API_KEY`.
+- **API surface:** see docs/SAMPLE_PAYLOADS.md (bundled below) for full request/response JSON of every endpoint.
+
+| Method | Path | Purpose |
+|---|---|---|
+| POST | /api/v1/groups | create study group |
+| GET | /api/v1/groups, /api/v1/groups/{groupId} | list/inspect groups |
+| POST | /api/v1/groups/{groupId}/timetables/parse | multipart MAYA screenshot -> AI-parsed busy blocks |
+| GET | /api/v1/groups/{groupId}/heatmap | weekly availability heatmap 08:00-22:00 |
+| GET | /api/v1/groups/{groupId}/recommendations | free windows + UM venue proximity ranking |
+| POST | /api/v1/meetings | confirm a meeting |
+| POST | /api/v1/meetings/{meetingId}/agenda | ILMU-generated agenda + action items |
+| GET | /api/v1/meetings/{meetingId}/calendar.ics | download iCalendar file |
+
+---
+
+## FILE: docs/SAMPLE_PAYLOADS.md
+
+```markdown
+# Sample JSON Payloads — SlotSync UM API
+
+## 1. Create a study group
+`POST /api/v1/groups`
+```json
+{
+  "name": "WIA2001 Project Squad",
+  "moduleCode": "WIA2001"
+}
+```
+Response `201`:
+```json
+{
+  "groupId": "3f1a2b4c-5d6e-4f70-8a91-2b3c4d5e6f70",
+  "name": "WIA2001 Project Squad",
+  "moduleCode": "WIA2001"
+}
+```
+
+## 2. Parse a MAYA timetable screenshot
+`POST /api/v1/groups/{groupId}/timetables/parse` (multipart/form-data)
+```
+curl -X POST http://localhost:8080/api/v1/groups/{groupId}/timetables/parse \
+  -F "image=@maya-timetable.png" \
+  -F "memberId=23101234" \
+  -F "memberName=Aiman"
+```
+Response `201`:
+```json
+{
+  "memberId": "23101234",
+  "memberName": "Aiman",
+  "blocksParsed": 3,
+  "blocks": [
+    {
+      "dayOfWeek": "MONDAY",
+      "startTime": "09:00",
+      "endTime": "11:00",
+      "courseCode": "WIA2001",
+      "activityType": "LECTURE",
+      "venue": "DK1 FSKTM"
+    },
+    {
+      "dayOfWeek": "TUESDAY",
+      "startTime": "14:00",
+      "endTime": "16:00",
+      "courseCode": "WIA2001",
+      "activityType": "LAB",
+      "venue": "Makmal Komputer 2"
+    },
+    {
+      "dayOfWeek": "FRIDAY",
+      "startTime": "08:00",
+      "endTime": "10:00",
+      "courseCode": "WQB1013",
+      "activityType": "TUTORIAL",
+      "venue": "Kolej Kediaman 12"
+    }
+  ]
+}
+```
+
+## 3. Unified weekly heatmap
+`GET /api/v1/groups/{groupId}/heatmap`
+```json
+{
+  "groupId": "3f1a2b4c-5d6e-4f70-8a91-2b3c4d5e6f70",
+  "totalMembers": 4,
+  "days": [
+    {
+      "dayOfWeek": "MONDAY",
+      "hourlySlots": [
+        {
+          "startTime": "08:00",
+          "endTime": "09:00",
+          "conflictCount": 2,
+          "freeMembers": ["Mei Ling", "Farid"],
+          "busyMembers": ["Aiman", "Jia Hui"]
+        },
+        {
+          "startTime": "09:00",
+          "endTime": "10:00",
+          "conflictCount": 3,
+          "freeMembers": ["Farid"],
+          "busyMembers": ["Aiman", "Jia Hui", "Mei Ling"]
+        }
+      ]
+    }
+  ]
+}
+```
+
+## 4. Smart meeting + venue recommendations
+`GET /api/v1/groups/{groupId}/recommendations?durationMinutes=120&preferredDays=SATURDAY&minAttendancePercent=75`
+```json
+{
+  "groupId": "3f1a2b4c-5d6e-4f70-8a91-2b3c4d5e6f70",
+  "recommendations": [
+    {
+      "dayOfWeek": "SATURDAY",
+      "startTime": "10:00",
+      "endTime": "12:00",
+      "durationMinutes": 120,
+      "attendanceCount": 4,
+      "attendancePercent": 100,
+      "availableMembers": ["Aiman", "Jia Hui", "Mei Ling", "Farid"],
+      "membersComingFromClass": ["Aiman", "Mei Ling"],
+      "originVenues": ["DK1 FSKTM", "Makmal Komputer 2"],
+      "recommendedVenues": [
+        {
+          "venueName": "FSKTM Discussion Room",
+          "zone": "FSKTM",
+          "venueType": "DISCUSSION_ROOM",
+          "distanceScore": 0.1,
+          "justification": "Approx. 0.1 km from most members' previous classes; purpose-built for group discussion; seats 20"
+        },
+        {
+          "venueName": "Perpustakaan Utama Discussion Room 1",
+          "zone": "CENTRAL_LIBRARY",
+          "venueType": "DISCUSSION_ROOM",
+          "distanceScore": 0.9,
+          "justification": "Approx. 0.9 km from most members' previous classes; purpose-built for group discussion; seats 12"
+        }
+      ]
+    }
+  ]
+}
+```
+
+## 5. Create a confirmed meeting
+`POST /api/v1/meetings`
+```json
+{
+  "groupId": "3f1a2b4c-5d6e-4f70-8a91-2b3c4d5e6f70",
+  "dayOfWeek": "SATURDAY",
+  "startTime": "10:00",
+  "durationMinutes": 120,
+  "venueName": "FSKTM Discussion Room",
+  "venueLocation": "Level 2, FSKTM"
+}
+```
+Response `201`:
+```json
+{
+  "meetingId": "9c8b7a6f-1e2d-4c3b-a5f6-7e8d9c0b1a2f",
+  "start": "2026-12-06T10:00",
+  "end": "2026-12-06T12:00",
+  "calendarUrl": "/api/v1/meetings/9c8b7a6f-1e2d-4c3b-a5f6-7e8d9c0b1a2f/calendar.ics"
+}
+```
+
+## 6. Auto agenda & action items
+`POST /api/v1/meetings/{meetingId}/agenda`
+```json
+{
+  "projectTitle": "CampusBus Route Optimizer",
+  "moduleCode": "WIA2001",
+  "briefNotes": "Demo is in 2 weeks; backend endpoints for shuttle tracking still pending.",
+  "pastMeetingSummary": "Last week the team finalized the database schema and assigned API design tasks."
+}
+```
+Response `200` (generated by ILMU):
+```json
+{
+  "meetingId": "9c8b7a6f-1e2d-4c3b-a5f6-7e8d9c0b1a2f",
+  "meetingTitle": "CampusBus Sprint Review & Demo Prep",
+  "agenda": [
+    { "order": 1, "topic": "Recap of last sprint", "description": "Review schema and API design outcomes", "allocatedMinutes": 15 },
+    { "order": 2, "topic": "Backend status", "description": "Walk through pending shuttle-tracking endpoints", "allocatedMinutes": 30 },
+    { "order": 3, "topic": "Demo plan", "description": "Assign demo roles and prepare test data", "allocatedMinutes": 25 },
+    { "order": 4, "topic": "Risks & blockers", "description": "Identify issues before the deadline", "allocatedMinutes": 10 }
+  ],
+  "actionItems": [
+    { "assignee": "Aiman", "taskDescription": "Finish shuttle-tracking endpoints", "dueDate": "2026-12-12" },
+    { "assignee": "Jia Hui", "taskDescription": "Prepare demo dataset and seed script", "dueDate": "2026-12-13" }
+  ]
+}
+```
+
+## 7. Calendar export
+`GET /api/v1/meetings/{meetingId}/calendar.ics`
+Returns `text/calendar` attachment:
+```ics
+BEGIN:VCALENDAR
+VERSION:2.0
+PRODID:-//SlotSync UM//EN
+CALSCALE:GREGORIAN
+METHOD:PUBLISH
+BEGIN:VEVENT
+UID:9c8b7a6f-...@slotsync-um
+DTSTAMP:20261205T080000Z
+DTSTART;TZID=Asia/Kuala_Lumpur:20261206T100000
+DTEND;TZID=Asia/Kuala_Lumpur:20261206T120000
+SUMMARY:CampusBus Sprint Review & Demo Prep
+LOCATION:FSKTM Discussion Room, Level 2 FSKTM, Universiti Malaya
+DESCRIPTION:Project: CampusBus Route Optimizer\nVenue: FSKTM Discussion Room\n...
+END:VEVENT
+END:VCALENDAR
+```
+
+## Error responses
+```json
+{ "error": "NOT_FOUND", "message": "Study group not found: 3f1a..." }
+{ "error": "VALIDATION_FAILED", "message": "memberName: must not be blank" }
+{ "error": "AI_SERVICE_UNAVAILABLE", "message": "The ILMU AI service could not complete the request. Please try again." }
+```
+```
+
+## FILE: pom.xml
+
+```xml
+<?xml version="1.0" encoding="UTF-8"?>
+<project xmlns="http://maven.apache.org/POM/4.0.0"
+         xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+         xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 https://maven.apache.org/xsd/maven-4.0.0.xsd">
+    <modelVersion>4.0.0</modelVersion>
+
+    <parent>
+        <groupId>org.springframework.boot</groupId>
+        <artifactId>spring-boot-starter-parent</artifactId>
+        <version>3.3.5</version>
+        <relativePath/>
+    </parent>
+
+    <groupId>my.um.slotsync</groupId>
+    <artifactId>slotsync-um</artifactId>
+    <version>1.0.0</version>
+    <name>SlotSync UM</name>
+    <description>Automated group schedule and campus study-room optimizer for Universiti Malaya</description>
+
+    <properties>
+        <java.version>21</java.version>
+    </properties>
+
+    <dependencies>
+        <dependency>
+            <groupId>org.springframework.boot</groupId>
+            <artifactId>spring-boot-starter-web</artifactId>
+        </dependency>
+        <dependency>
+            <groupId>org.springframework.boot</groupId>
+            <artifactId>spring-boot-starter-data-jpa</artifactId>
+        </dependency>
+        <dependency>
+            <groupId>org.springframework.boot</groupId>
+            <artifactId>spring-boot-starter-validation</artifactId>
+        </dependency>
+
+        <dependency>
+            <groupId>org.postgresql</groupId>
+            <artifactId>postgresql</artifactId>
+            <scope>runtime</scope>
+        </dependency>
+        <dependency>
+            <groupId>com.h2database</groupId>
+            <artifactId>h2</artifactId>
+            <scope>runtime</scope>
+        </dependency>
+
+        <dependency>
+            <groupId>org.springframework.boot</groupId>
+            <artifactId>spring-boot-starter-test</artifactId>
+            <scope>test</scope>
+        </dependency>
+    </dependencies>
+
+    <build>
+        <plugins>
+            <plugin>
+                <groupId>org.springframework.boot</groupId>
+                <artifactId>spring-boot-maven-plugin</artifactId>
+            </plugin>
+        </plugins>
+    </build>
+</project>
+```
+
+## FILE: README.md
+
+```markdown
+# SlotSync UM
+
+Automated group schedule and campus study-room optimizer for Universiti Malaya (UM) students.
+Java 21 + Spring Boot 3.3, PostgreSQL (H2 fallback for local testing), AI via YTL AI Labs' **ILMU Console API** (OpenAI-compatible endpoint).
+
+## Features
+
+- **A — MAYA Timetable Parser:** upload a screenshot of a student's MAYA timetable; the ILMU vision model extracts occupied class blocks (day, times, course code, activity type, venue) which are persisted per group member. A unified weekly heatmap (08:00–22:00) shows conflict counts and free members per hour.
+- **B — Smart Meeting & UM Location Finder:** scans the heatmap for free 30–120 minute windows meeting an attendance threshold, then ranks seeded UM campus venues (FSKTM labs/foyer, Perpustakaan Utama discussion rooms, KK1–KK13 study lounges, Engineering, Science, KPS/Perdanasiswa) by proximity to each member's previous class venue (haversine distance + study-friendliness bonus + capacity check).
+- **C — Auto Agenda & Calendar Export:** ILMU generates a structured agenda with assigned action items; a standard `.ics` file with time, venue, and agenda is downloadable for Google Calendar import.
+
+## Configuration
+
+Set environment variables (or edit `application.yml`):
+
+| Variable | Purpose |
+|---|---|
+| `ILMU_API_KEY` | ILMU Console API key (required) |
+| `ILMU_API_BASE_URL` | defaults to `https://api.ilmu.ai/v1` |
+| `ILMU_MODEL` / `ILMU_VISION_MODEL` | chat / vision model names |
+| `DB_USER`, `DB_PASSWORD` | PostgreSQL credentials |
+
+Run locally without Postgres:
+
+```bash
+mvn spring-boot:run -Dspring-boot.run.profiles=h2   # H2 console at /h2-console
+```
+
+Run with PostgreSQL:
+
+```bash
+export ILMU_API_KEY=sk-...
+mvn spring-boot:run
+```
+
+## API summary
+
+| Method | Path | Purpose |
+|---|---|---|
+| POST | `/api/v1/groups` | create a study group |
+| GET | `/api/v1/groups` / `/{groupId}` | list / inspect groups |
+| POST | `/api/v1/groups/{groupId}/timetables/parse` | multipart image upload → AI-parsed busy blocks |
+| GET | `/api/v1/groups/{groupId}/heatmap` | weekly availability heatmap |
+| GET | `/api/v1/groups/{groupId}/recommendations` | `durationMinutes`, `preferredDays`, `minAttendancePercent` |
+| POST | `/api/v1/meetings` | confirm a meeting from a recommendation |
+| POST | `/api/v1/meetings/{meetingId}/agenda` | generate agenda + action items via ILMU |
+| GET | `/api/v1/meetings/{meetingId}/calendar.ics` | download iCalendar file |
+
+Full request/response examples: [`docs/SAMPLE_PAYLOADS.md`](docs/SAMPLE_PAYLOADS.md).
+
+## Package structure
+
+```
+my.um.slotsync
+├── config      # RestClient wiring, venue seeding, global exception handler
+├── controller  # TimetableController, StudyGroupController, MeetingController
+├── dto         # request/response records and validation
+├── model       # JPA entities + enums
+├── repository  # Spring Data JPA interfaces
+└── service     # IlmuApiService, TimetableService, ScheduleOptimizerService,
+                # MeetingAgendaService, CalendarExportService
+```
+
+## Error handling
+
+- `404` for unknown group/meeting ids, `400` for validation and bad image types, `413` for oversized uploads.
+- ILMU API failures are retried with exponential backoff (500 ms → 1 s → 2 s) on 5xx/429/transport errors, fail fast on 4xx, and surface as `502 AI_SERVICE_UNAVAILABLE`.
+```
+
+## FILE: src/main/java/my/um/slotsync/config/CampusVenueSeeder.java
+
+```java
+package my.um.slotsync.config;
+
+import jakarta.annotation.PostConstruct;
+import my.um.slotsync.repository.CampusVenueRepository;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.stereotype.Component;
+import org.springframework.transaction.annotation.Transactional;
+
+import java.util.List;
+
+/**
+ * Seeds the UM campus venue dataset used by the proximity recommender.
+ */
+@Component
+public class CampusVenueSeeder {
+
+    private static final Logger log = LoggerFactory.getLogger(CampusVenueSeeder.class);
+
+    private final CampusVenueRepository venueRepository;
+
+    public CampusVenueSeeder(CampusVenueRepository venueRepository) {
+        this.venueRepository = venueRepository;
+    }
+
+    @PostConstruct
+    @Transactional
+    public void seed() {
+        if (venueRepository.count() > 0) {
+            return;
+        }
+        venueRepository.saveAll(List.of(
+                // FSKTM cluster
+                venue("FSKTM Computer Lab 1", "Building A, FSKTM", "FSKTM", "COMPUTER_LAB", -3.12780, 101.72790, 40),
+                venue("FSKTM Computer Lab 2", "Building A, FSKTM", "FSKTM", "COMPUTER_LAB", -3.12760, 101.72810, 35),
+                venue("FSKTM Foyer", "Ground floor, FSKTM", "FSKTM", "FOYER", -3.12800, 101.72830, 30),
+                venue("FSKTM Discussion Room", "Level 2, FSKTM", "FSKTM", "DISCUSSION_ROOM", -3.12790, 101.72820, 20),
+                // Central library
+                venue("Perpustakaan Utama Discussion Room 1", "Level 1, Perpustakaan Utama", "CENTRAL_LIBRARY", "DISCUSSION_ROOM", -3.12590, 101.73060, 12),
+                venue("Perpustakaan Utama Discussion Room 2", "Level 1, Perpustakaan Utama", "CENTRAL_LIBRARY", "DISCUSSION_ROOM", -3.12590, 101.73060, 12),
+                venue("Perpustakaan Utama Reading Hall", "Level 2, Perpustakaan Utama", "CENTRAL_LIBRARY", "READING_HALL", -3.12590, 101.73060, 100),
+                // Residential colleges KK1-KK13 (representative subset of study lounges)
+                collegeLounge("KK1 Study Lounge", -3.12100, 101.73500),
+                collegeLounge("KK2 Study Lounge", -3.12050, 101.73560),
+                collegeLounge("KK3 Study Lounge", -3.11980, 101.73620),
+                collegeLounge("KK4 Study Lounge", -3.11920, 101.73680),
+                collegeLounge("KK5 Study Lounge", -3.11860, 101.73740),
+                collegeLounge("KK6 Study Lounge", -3.11800, 101.73800),
+                collegeLounge("KK7 Study Lounge", -3.11740, 101.73860),
+                collegeLounge("KK8 Study Lounge", -3.11680, 101.73920),
+                collegeLounge("KK9 Study Lounge", -3.11620, 101.73980),
+                collegeLounge("KK10 Study Lounge", -3.11560, 101.74040),
+                collegeLounge("KK11 Study Lounge", -3.11500, 101.74100),
+                collegeLounge("KK12 Study Lounge", -3.11440, 101.74160),
+                collegeLounge("KK13 Study Lounge", -3.11380, 101.74220),
+                // Faculties and common areas
+                venue("Faculty of Engineering Cafeteria", "Faculty of Engineering", "ENGINEERING", "CAFETERIA", -3.13500, 101.73300, 60),
+                venue("Engineering Block F Foyer", "Faculty of Engineering", "ENGINEERING", "FOYER", -3.13480, 101.73260, 30),
+                venue("Faculty of Science Block A Discussion Area", "Faculty of Science", "SCIENCE", "DISCUSSION_ROOM", -3.13100, 101.73400, 25),
+                venue("KPS (Kompleks Perdanasiswa) Food Court Corner", "Perdanasiswa Complex", "PERDANASISWA", "CAFETERIA", -3.12300, 101.73200, 80),
+                venue("KPS Student Discussion Pods", "Level 2, Perdanasiswa Complex", "PERDANASISWA", "DISCUSSION_ROOM", -3.12310, 101.73210, 16)
+        ));
+        log.info("Seeded {} UM campus venues", venueRepository.count());
+    }
+
+    private CampusVenueEntity collegeLounge(String name, double lat, double lng) {
+        return venue(name, "Residential college common area", "RESIDENTIAL_COLLEGE", "STUDY_LOUNGE", lat, lng, 15);
+    }
+
+    private CampusVenueEntity venue(String name, String description, String zone,
+                                    String type, double lat, double lng, int capacity) {
+        var v = new CampusVenueEntity();
+        v.setName(name);
+        v.setDescription(description);
+        v.setZone(zone);
+        v.setVenueType(type);
+        v.setLatitude(lat);
+        v.setLongitude(lng);
+        v.setCapacity(capacity);
+        return v;
+    }
+}
+```
+
+## FILE: src/main/java/my/um/slotsync/config/GlobalExceptionHandler.java
+
+```java
+package my.um.slotsync.config;
+
+import my.um.slotsync.service.IlmuApiService;
+import my.um.slotsync.service.TimetableService;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.http.HttpStatus;
+import org.springframework.http.ResponseEntity;
+import org.springframework.web.bind.MethodArgumentNotValidException;
+import org.springframework.web.bind.annotation.ExceptionHandler;
+import org.springframework.web.bind.annotation.RestControllerAdvice;
+import org.springframework.web.multipart.MaxUploadSizeExceededException;
+
+import java.util.Map;
+
+@RestControllerAdvice
+public class GlobalExceptionHandler {
+
+    private static final Logger log = LoggerFactory.getLogger(GlobalExceptionHandler.class);
+
+    @ExceptionHandler(TimetableService.ResourceNotFoundException.class)
+    public ResponseEntity<Map<String, Object>> handleNotFound(TimetableService.ResourceNotFoundException e) {
+        return ResponseEntity.status(HttpStatus.NOT_FOUND)
+                .body(Map.of("error", "NOT_FOUND", "message", e.getMessage()));
+    }
+
+    @ExceptionHandler(IllegalArgumentException.class)
+    public ResponseEntity<Map<String, Object>> handleBadRequest(IllegalArgumentException e) {
+        return ResponseEntity.status(HttpStatus.BAD_REQUEST)
+                .body(Map.of("error", "BAD_REQUEST", "message", e.getMessage()));
+    }
+
+    @ExceptionHandler(MethodArgumentNotValidException.class)
+    public ResponseEntity<Map<String, Object>> handleValidation(MethodArgumentNotValidException e) {
+        String message = e.getBindingResult().getFieldErrors().stream()
+                .map(f -> f.getField() + ": " + f.getDefaultMessage())
+                .reduce((a, b) -> a + "; " + b)
+                .orElse("Validation failed");
+        return ResponseEntity.status(HttpStatus.BAD_REQUEST)
+                .body(Map.of("error", "VALIDATION_FAILED", "message", message));
+    }
+
+    @ExceptionHandler(MaxUploadSizeExceededException.class)
+    public ResponseEntity<Map<String, Object>> handleUploadTooLarge(MaxUploadSizeExceededException e) {
+        return ResponseEntity.status(HttpStatus.PAYLOAD_TOO_LARGE)
+                .body(Map.of("error", "PAYLOAD_TOO_LARGE", "message", "Image exceeds the 10MB limit"));
+    }
+
+    @ExceptionHandler(IlmuApiService.IlmuApiException.class)
+    public ResponseEntity<Map<String, Object>> handleIlmuError(IlmuApiService.IlmuApiException e) {
+        log.error("ILMU API failure: {}", e.getMessage(), e);
+        return ResponseEntity.status(HttpStatus.BAD_GATEWAY)
+                .body(Map.of("error", "AI_SERVICE_UNAVAILABLE",
+                        "message", "The ILMU AI service could not complete the request. Please try again."));
+    }
+
+    @ExceptionHandler(Exception.class)
+    public ResponseEntity<Map<String, Object>> handleGeneric(Exception e) {
+        log.error("Unhandled server error", e);
+        return ResponseEntity.status(HttpStatus.INTERNAL_SERVER_ERROR)
+                .body(Map.of("error", "INTERNAL_ERROR", "message", "An unexpected error occurred"));
+    }
+}
+```
+
+## FILE: src/main/java/my/um/slotsync/config/IlmuApiConfig.java
+
+```java
+package my.um.slotsync.config;
+
+import org.springframework.beans.factory.annotation.Value;
+import org.springframework.context.annotation.Bean;
+import org.springframework.context.annotation.Configuration;
+import org.springframework.http.client.SimpleClientHttpRequestFactory;
+import org.springframework.web.client.RestClient;
+
+import java.time.Duration;
+
+@Configuration
+public class IlmuApiConfig {
+
+    @Value("${ilmu.api.base-url}")
+    private String baseUrl;
+
+    @Value("${ilmu.api.key}")
+    private String apiKey;
+
+    @Value("${ilmu.api.timeout-seconds:90}")
+    private int timeoutSeconds;
+
+    @Bean
+    public RestClient ilmuRestClient() {
+        var factory = new SimpleClientHttpRequestFactory();
+        factory.setConnectTimeout(Duration.ofSeconds(15));
+        factory.setReadTimeout(Duration.ofSeconds(timeoutSeconds));
+
+        return RestClient.builder()
+                .baseUrl(baseUrl)
+                .defaultHeader("Authorization", "Bearer " + apiKey)
+                .defaultHeader("Content-Type", "application/json")
+                .requestFactory(factory)
+                .build();
+    }
+}
+```
+
+## FILE: src/main/java/my/um/slotsync/controller/MeetingController.java
+
+```java
+package my.um.slotsync.controller;
+
+import jakarta.validation.Valid;
+import my.um.slotsync.dto.AgendaRequest;
+import my.um.slotsync.dto.AgendaResponse;
+import my.um.slotsync.model.DayOfWeek;
+import my.um.slotsync.model.MeetingSessionEntity;
+import my.um.slotsync.model.StudyGroup;
+import my.um.slotsync.repository.MeetingSessionRepository;
+import my.um.slotsync.repository.StudyGroupRepository;
+import my.um.slotsync.service.CalendarExportService;
+import my.um.slotsync.service.MeetingAgendaService;
+import org.springframework.http.HttpHeaders;
+import org.springframework.http.HttpStatus;
+import org.springframework.http.MediaType;
+import org.springframework.http.ResponseEntity;
+import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.PathVariable;
+import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.RequestBody;
+import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RestController;
+
+import java.time.LocalDateTime;
+import java.time.LocalTime;
+import java.time.ZoneId;
+import java.util.Map;
+import java.util.UUID;
+
+@RestController
+@RequestMapping("/api/v1/meetings")
+public class MeetingController {
+
+    private static final ZoneId KUALA_LUMPUR = ZoneId.of("Asia/Kuala_Lumpur");
+
+    private final StudyGroupRepository studyGroupRepository;
+    private final MeetingSessionRepository meetingRepository;
+    private final MeetingAgendaService agendaService;
+    private final CalendarExportService calendarExportService;
+
+    public MeetingController(StudyGroupRepository studyGroupRepository,
+                             MeetingSessionRepository meetingRepository,
+                             MeetingAgendaService agendaService,
+                             CalendarExportService calendarExportService) {
+        this.studyGroupRepository = studyGroupRepository;
+        this.meetingRepository = meetingRepository;
+        this.agendaService = agendaService;
+        this.calendarExportService = calendarExportService;
+    }
+
+    public static class CreateMeetingRequest {
+        private UUID groupId;
+        private String dayOfWeek;
+        private String startTime; // HH:mm
+        private Integer durationMinutes;
+        private String venueName;
+        private String venueLocation;
+
+        public UUID getGroupId() { return groupId; }
+        public void setGroupId(UUID groupId) { this.groupId = groupId; }
+        public String getDayOfWeek() { return dayOfWeek; }
+        public void setDayOfWeek(String dayOfWeek) { this.dayOfWeek = dayOfWeek; }
+        public String getStartTime() { return startTime; }
+        public void setStartTime(String startTime) { this.startTime = startTime; }
+        public Integer getDurationMinutes() { return durationMinutes; }
+        public void setDurationMinutes(Integer durationMinutes) { this.durationMinutes = durationMinutes; }
+        public String getVenueName() { return venueName; }
+        public void setVenueName(String venueName) { this.venueName = venueName; }
+        public String getVenueLocation() { return venueLocation; }
+        public void setVenueLocation(String venueLocation) { this.venueLocation = venueLocation; }
+    }
+
+    /** Creates a confirmed meeting from a recommendation so an .ics can be generated for it. */
+    @PostMapping
+    public ResponseEntity<Map<String, Object>> createMeeting(@Valid @RequestBody CreateMeetingRequest request) {
+        StudyGroup group = studyGroupRepository.findById(request.getGroupId())
+                .orElseThrow(() -> new my.um.slotsync.service.TimetableService.ResourceNotFoundException(
+                        "Study group not found: " + request.getGroupId()));
+
+        DayOfWeek day = DayOfWeek.valueOf(request.getDayOfWeek().toUpperCase());
+        // Next occurrence of the requested weekday after "today" (today inclusive)
+        java.time.LocalDate date = java.time.LocalDate.now(KUALA_LUMPUR);
+        while (date.getDayOfWeek() != day.toJava()) {
+            date = date.plusDays(1);
+        }
+        LocalTime start = LocalTime.parse(request.getStartTime());
+        int duration = request.getDurationMinutes() == null ? 60 : request.getDurationMinutes();
+
+        MeetingSessionEntity meeting = new MeetingSessionEntity();
+        meeting.setStudyGroup(group);
+        meeting.setDayOfWeek(day);
+        meeting.setStartDateTime(LocalDateTime.of(date, start));
+        meeting.setEndDateTime(LocalDateTime.of(date, start.plusMinutes(duration)));
+        meeting.setVenueName(request.getVenueName());
+        meeting.setVenueLocation(request.getVenueLocation());
+        meeting = meetingRepository.save(meeting);
+
+        return ResponseEntity.status(HttpStatus.CREATED).body(Map.of(
+                "meetingId", meeting.getId().toString(),
+                "start", meeting.getStartDateTime().toString(),
+                "end", meeting.getEndDateTime().toString(),
+                "calendarUrl", "/api/v1/meetings/" + meeting.getId() + "/calendar.ics"));
+    }
+
+    /**
+     * Feature C: generates agenda + action items via ILMU.
+     * POST /api/v1/meetings/{meetingId}/agenda
+     */
+    @PostMapping("/{meetingId}/agenda")
+    public ResponseEntity<AgendaResponse> generateAgenda(@PathVariable UUID meetingId,
+                                                         @Valid @RequestBody AgendaRequest request) {
+        return ResponseEntity.ok(agendaService.generateAgendaForMeeting(meetingId, request));
+    }
+
+    /** Feature C: downloads the .ics calendar file. */
+    @GetMapping("/{meetingId}/calendar.ics")
+    public ResponseEntity<byte[]> downloadCalendar(@PathVariable UUID meetingId) {
+        MeetingSessionEntity meeting = meetingRepository.findById(meetingId)
+                .orElseThrow(() -> new my.um.slotsync.service.TimetableService.ResourceNotFoundException(
+                        "Meeting not found: " + meetingId));
+
+        String ics = calendarExportService.generateIcs(meeting, KUALA_LUMPUR);
+        return ResponseEntity.ok()
+                .contentType(MediaType.parseMediaType("text/calendar"))
+                .header(HttpHeaders.CONTENT_DISPOSITION,
+                        "attachment; filename=\"slotsync-meeting-" + meetingId + ".ics\"")
+                .body(ics.getBytes());
+    }
+}
+```
+
+## FILE: src/main/java/my/um/slotsync/controller/StudyGroupController.java
+
+```java
+package my.um.slotsync.controller;
+
+import jakarta.validation.Valid;
+import jakarta.validation.constraints.NotBlank;
+import jakarta.validation.constraints.Size;
+import my.um.slotsync.model.StudyGroup;
+import my.um.slotsync.repository.GroupMemberRepository;
+import my.um.slotsync.repository.StudyGroupRepository;
+import org.springframework.http.HttpStatus;
+import org.springframework.http.ResponseEntity;
+import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.PathVariable;
+import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.RequestBody;
+import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RestController;
+
+import java.util.List;
+import java.util.Map;
+import java.util.UUID;
+import java.util.stream.Collectors;
+
+@RestController
+@RequestMapping("/api/v1/groups")
+public class StudyGroupController {
+
+    private final StudyGroupRepository studyGroupRepository;
+    private final GroupMemberRepository groupMemberRepository;
+
+    public StudyGroupController(StudyGroupRepository studyGroupRepository,
+                                GroupMemberRepository groupMemberRepository) {
+        this.studyGroupRepository = studyGroupRepository;
+        this.groupMemberRepository = groupMemberRepository;
+    }
+
+    public static class CreateGroupRequest {
+        @NotBlank
+        @Size(max = 120)
+        private String name;
+
+        @NotBlank
+        @Size(max = 20)
+        private String moduleCode;
+
+        public String getName() { return name; }
+        public void setName(String name) { this.name = name; }
+        public String getModuleCode() { return moduleCode; }
+        public void setModuleCode(String moduleCode) { this.moduleCode = moduleCode; }
+    }
+
+    @PostMapping
+    public ResponseEntity<Map<String, Object>> createGroup(@Valid @RequestBody CreateGroupRequest request) {
+        StudyGroup group = new StudyGroup(request.getName(), request.getModuleCode());
+        group = studyGroupRepository.save(group);
+        return ResponseEntity.status(HttpStatus.CREATED).body(Map.of(
+                "groupId", group.getId().toString(),
+                "name", group.getName(),
+                "moduleCode", group.getModuleCode()));
+    }
+
+    @GetMapping
+    public List<Map<String, Object>> listGroups() {
+        return studyGroupRepository.findAll().stream()
+                .map(g -> Map.<String, Object>of(
+                        "groupId", g.getId().toString(),
+                        "name", g.getName(),
+                        "moduleCode", g.getModuleCode(),
+                        "memberCount", groupMemberRepository.countByStudyGroupId(g.getId())))
+                .collect(Collectors.toList());
+    }
+
+    @GetMapping("/{groupId}")
+    public ResponseEntity<StudyGroup> getGroup(@PathVariable UUID groupId) {
+        return studyGroupRepository.findById(groupId)
+                .map(ResponseEntity::ok)
+                .orElseThrow(() -> new my.um.slotsync.service.TimetableService.ResourceNotFoundException(
+                        "Study group not found: " + groupId));
+    }
+}
+```
+
+## FILE: src/main/java/my/um/slotsync/controller/TimetableController.java
+
+```java
+package my.um.slotsync.controller;
+
+import jakarta.validation.Valid;
+import my.um.slotsync.dto.HeatmapResponse;
+import my.um.slotsync.dto.RecommendationResponse;
+import my.um.slotsync.model.BusySlotEntity;
+import my.um.slotsync.repository.GroupMemberRepository;
+import my.um.slotsync.service.ScheduleOptimizerService;
+import my.um.slotsync.service.TimetableService;
+import org.springframework.http.HttpStatus;
+import org.springframework.http.ResponseEntity;
+import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.PathVariable;
+import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RequestParam;
+import org.springframework.web.bind.annotation.RequestPart;
+import org.springframework.web.bind.annotation.RestController;
+import org.springframework.web.multipart.MultipartFile;
+
+import java.util.List;
+import java.util.Set;
+import java.util.UUID;
+import java.util.stream.Collectors;
+
+@RestController
+@RequestMapping("/api/v1/groups/{groupId}")
+public class TimetableController {
+
+    private static final Set<String> SUPPORTED_TYPES = Set.of("image/png", "image/jpeg", "image/jpg");
+
+    private final TimetableService timetableService;
+    private final ScheduleOptimizerService optimizerService;
+    private final GroupMemberRepository groupMemberRepository;
+
+    public TimetableController(TimetableService timetableService,
+                               ScheduleOptimizerService optimizerService,
+                               GroupMemberRepository groupMemberRepository) {
+        this.timetableService = timetableService;
+        this.optimizerService = optimizerService;
+        this.groupMemberRepository = groupMemberRepository;
+    }
+
+    /**
+     * Feature A: parses a MAYA timetable screenshot for one member and persists their busy blocks.
+     * Sample curl:
+     * curl -X POST http://localhost:8080/api/v1/groups/{groupId}/timetables/parse \
+     *   -F "image=@maya-timetable.png" -F "memberId=23101234" -F "memberName=Aiman"
+     */
+    @PostMapping(value = "/timetables/parse", consumes = "multipart/form-data")
+    public ResponseEntity<TimetableParseRequest.ParseResultResponse> parseTimetable(
+            @PathVariable UUID groupId,
+            @RequestPart("image") MultipartFile image,
+            @RequestParam("memberId") String memberId,
+            @RequestParam("memberName") String memberName) {
+
+        if (image.isEmpty()) {
+            throw new IllegalArgumentException("Timetable image file is required");
+        }
+        String contentType = image.getContentType() == null ? "" : image.getContentType().toLowerCase();
+        if (!SUPPORTED_TYPES.contains(contentType)) {
+            throw new IllegalArgumentException("Unsupported image type: only PNG and JPG screenshots are accepted");
+        }
+
+        String base64;
+        try {
+            base64 = java.util.Base64.getEncoder().encodeToString(image.getBytes());
+        } catch (java.io.IOException e) {
+            throw new IllegalStateException("Failed to read uploaded image", e);
+        }
+
+        List<BusySlotEntity> slots = timetableService.parseAndPersistTimetable(
+                groupId, memberId, memberName, base64, contentType);
+
+        TimetableParseRequest.ParseResultResponse response = new TimetableParseRequest.ParseResultResponse();
+        response.setMemberId(memberId);
+        response.setMemberName(memberName);
+        response.setBlocksParsed(slots.size());
+        response.setBlocks(slots.stream().map(s -> {
+            TimetableParseRequest.BlockDto dto = new TimetableParseRequest.BlockDto();
+            dto.setDayOfWeek(s.getDayOfWeek().name());
+            dto.setStartTime(s.getStartTime().toString());
+            dto.setEndTime(s.getEndTime().toString());
+            dto.setCourseCode(s.getCourseCode());
+            dto.setActivityType(s.getActivityType().name());
+            dto.setVenue(s.getVenue());
+            return dto;
+        }).collect(Collectors.toList()));
+
+        return ResponseEntity.status(HttpStatus.CREATED).body(response);
+    }
+
+    /** Feature A: unified weekly availability heatmap (08:00-22:00 hourly slots). */
+    @GetMapping("/heatmap")
+    public ResponseEntity<HeatmapResponse> getHeatmap(@PathVariable UUID groupId) {
+        List<String> memberNames = groupMemberRepository.findByStudyGroupId(groupId).stream()
+                .map(m -> m.getMemberName())
+                .toList();
+        return ResponseEntity.ok(optimizerService.buildHeatmap(groupId, memberNames));
+    }
+
+    /**
+     * Feature B: smart meeting + venue recommendations.
+     * GET /api/v1/groups/{groupId}/recommendations?durationMinutes=120&preferredDays=SATURDAY&minAttendancePercent=100
+     */
+    @GetMapping("/recommendations")
+    public ResponseEntity<RecommendationResponse> getRecommendations(
+            @PathVariable UUID groupId,
+            @RequestParam(defaultValue = "60") Integer durationMinutes,
+            @RequestParam(required = false) List<String> preferredDays,
+            @RequestParam(defaultValue = "100") Integer minAttendancePercent) {
+
+        if (durationMinutes < 30 || durationMinutes > 120) {
+            throw new IllegalArgumentException("durationMinutes must be between 30 and 120");
+        }
+        if (minAttendancePercent < 0 || minAttendancePercent > 100) {
+            throw new IllegalArgumentException("minAttendancePercent must be between 0 and 100");
+        }
+
+        RecommendationResponse response = new RecommendationResponse();
+        response.setGroupId(groupId.toString());
+        response.setRecommendations(optimizerService.findRecommendations(
+                groupId, durationMinutes, preferredDays, minAttendancePercent));
+        return ResponseEntity.ok(response);
+    }
+}
+```
+
+## FILE: src/main/java/my/um/slotsync/dto/AgendaRequest.java
+
+```java
+package my.um.slotsync.dto;
+
+import jakarta.validation.constraints.NotBlank;
+import jakarta.validation.constraints.Size;
+
+public class AgendaRequest {
+
+    @NotBlank
+    @Size(max = 200)
+    private String projectTitle;
+
+    @Size(max = 20)
+    private String moduleCode;
+
+    @Size(max = 2000)
+    private String briefNotes;
+
+    @Size(max = 2000)
+    private String pastMeetingSummary;
+
+    public String getProjectTitle() { return projectTitle; }
+    public void setProjectTitle(String projectTitle) { this.projectTitle = projectTitle; }
+    public String getModuleCode() { return moduleCode; }
+    public void setModuleCode(String moduleCode) { this.moduleCode = moduleCode; }
+    public String getBriefNotes() { return briefNotes; }
+    public void setBriefNotes(String briefNotes) { this.briefNotes = briefNotes; }
+    public String getPastMeetingSummary() { return pastMeetingSummary; }
+    public void setPastMeetingSummary(String pastMeetingSummary) { this.pastMeetingSummary = pastMeetingSummary; }
+}
+```
+
+## FILE: src/main/java/my/um/slotsync/dto/AgendaResponse.java
+
+```java
+package my.um.slotsync.dto;
+
+import java.util.List;
+
+public class AgendaResponse {
+
+    private String meetingId;
+    private String meetingTitle;
+    private List<AgendaItem> agenda;
+    private List<ActionItem> actionItems;
+
+    public String getMeetingId() { return meetingId; }
+    public void setMeetingId(String meetingId) { this.meetingId = meetingId; }
+    public String getMeetingTitle() { return meetingTitle; }
+    public void setMeetingTitle(String meetingTitle) { this.meetingTitle = meetingTitle; }
+    public List<AgendaItem> getAgenda() { return agenda; }
+    public void setAgenda(List<AgendaItem> agenda) { this.agenda = agenda; }
+    public List<ActionItem> getActionItems() { return actionItems; }
+    public void setActionItems(List<ActionItem> actionItems) { this.actionItems = actionItems; }
+
+    public static class AgendaItem {
+        private int order;
+        private String topic;
+        private String description;
+        private int allocatedMinutes;
+
+        public int getOrder() { return order; }
+        public void setOrder(int order) { this.order = order; }
+        public String getTopic() { return topic; }
+        public void setTopic(String topic) { this.topic = topic; }
+        public String getDescription() { return description; }
+        public void setDescription(String description) { this.description = description; }
+        public int getAllocatedMinutes() { return allocatedMinutes; }
+        public void setAllocatedMinutes(int allocatedMinutes) { this.allocatedMinutes = allocatedMinutes; }
+    }
+
+    public static class ActionItem {
+        private String assignee;
+        private String taskDescription;
+        private String dueDate; // ISO yyyy-MM-dd
+
+        public String getAssignee() { return assignee; }
+        public void setAssignee(String assignee) { this.assignee = assignee; }
+        public String getTaskDescription() { return taskDescription; }
+        public void setTaskDescription(String taskDescription) { this.taskDescription = taskDescription; }
+        public String getDueDate() { return dueDate; }
+        public void setDueDate(String dueDate) { this.dueDate = dueDate; }
+    }
+}
+```
+
+## FILE: src/main/java/my/um/slotsync/dto/HeatmapResponse.java
+
+```java
+package my.um.slotsync.dto;
+
+import java.util.List;
+
+public class HeatmapResponse {
+
+    private String groupId;
+    private int totalMembers;
+    private List<DayHeatmap> days;
+
+    public String getGroupId() { return groupId; }
+    public void setGroupId(String groupId) { this.groupId = groupId; }
+    public int getTotalMembers() { return totalMembers; }
+    public void setTotalMembers(int totalMembers) { this.totalMembers = totalMembers; }
+    public List<DayHeatmap> getDays() { return days; }
+    public void setDays(List<DayHeatmap> days) { this.days = days; }
+
+    public static class DayHeatmap {
+        private String dayOfWeek;
+        private List<HourSlot> hourlySlots;
+
+        public String getDayOfWeek() { return dayOfWeek; }
+        public void setDayOfWeek(String dayOfWeek) { this.dayOfWeek = dayOfWeek; }
+        public List<HourSlot> getHourlySlots() { return hourlySlots; }
+        public void setHourlySlots(List<HourSlot> hourlySlots) { this.hourlySlots = hourlySlots; }
+    }
+
+    public static class HourSlot {
+        /** Hour start, e.g. "08:00". Slots run 08:00-22:00. */
+        private String startTime;
+        private String endTime;
+        /** Number of members busy during this hour. */
+        private int conflictCount;
+        /** Members who are free during this hour. */
+        private List<String> freeMembers;
+        /** Members who are busy during this hour. */
+        private List<String> busyMembers;
+
+        public String getStartTime() { return startTime; }
+        public void setStartTime(String startTime) { this.startTime = startTime; }
+        public String getEndTime() { return endTime; }
+        public void setEndTime(String endTime) { this.endTime = endTime; }
+        public int getConflictCount() { return conflictCount; }
+        public void setConflictCount(int conflictCount) { this.conflictCount = conflictCount; }
+        public List<String> getFreeMembers() { return freeMembers; }
+        public void setFreeMembers(List<String> freeMembers) { this.freeMembers = freeMembers; }
+        public List<String> getBusyMembers() { return busyMembers; }
+        public void setBusyMembers(List<String> busyMembers) { this.busyMembers = busyMembers; }
+    }
+}
+```
+
+## FILE: src/main/java/my/um/slotsync/dto/RecommendationResponse.java
+
+```java
+package my.um.slotsync.dto;
+
+import jakarta.validation.constraints.Max;
+import jakarta.validation.constraints.Min;
+
+import java.util.List;
+
+public class RecommendationResponse {
+
+    private String groupId;
+    private List<Recommendation> recommendations;
+
+    public String getGroupId() { return groupId; }
+    public void setGroupId(String groupId) { this.groupId = groupId; }
+    public List<Recommendation> getRecommendations() { return recommendations; }
+    public void setRecommendations(List<Recommendation> recommendations) { this.recommendations = recommendations; }
+
+    public static class Recommendation {
+        private String dayOfWeek;
+        private String startTime;
+        private String endTime;
+        private int durationMinutes;
+        private int attendanceCount;
+        private double attendancePercent;
+        private List<String> availableMembers;
+        /** Members whose previous class ends within 90 minutes before the window. */
+        private List<String> membersComingFromClass;
+        /** Venue where those members' previous classes are held. */
+        private List<String> originVenues;
+        private List<VenueRecommendation> recommendedVenues;
+
+        public String getDayOfWeek() { return dayOfWeek; }
+        public void setDayOfWeek(String dayOfWeek) { this.dayOfWeek = dayOfWeek; }
+        public String getStartTime() { return startTime; }
+        public void setStartTime(String startTime) { this.startTime = startTime; }
+        public String getEndTime() { return endTime; }
+        public void setEndTime(String endTime) { this.endTime = endTime; }
+        public int getDurationMinutes() { return durationMinutes; }
+        public void setDurationMinutes(int durationMinutes) { this.durationMinutes = durationMinutes; }
+        public int getAttendanceCount() { return attendanceCount; }
+        public void setAttendanceCount(int attendanceCount) { this.attendanceCount = attendanceCount; }
+        public double getAttendancePercent() { return attendancePercent; }
+        public void setAttendancePercent(double attendancePercent) { this.attendancePercent = attendancePercent; }
+        public List<String> getAvailableMembers() { return availableMembers; }
+        public void setAvailableMembers(List<String> availableMembers) { this.availableMembers = availableMembers; }
+        public List<String> getMembersComingFromClass() { return membersComingFromClass; }
+        public void setMembersComingFromClass(List<String> membersComingFromClass) { this.membersComingFromClass = membersComingFromClass; }
+        public List<String> getOriginVenues() { return originVenues; }
+        public void setOriginVenues(List<String> originVenues) { this.originVenues = originVenues; }
+        public List<VenueRecommendation> getRecommendedVenues() { return recommendedVenues; }
+        public void setRecommendedVenues(List<VenueRecommendation> recommendedVenues) { this.recommendedVenues = recommendedVenues; }
+    }
+
+    public static class VenueRecommendation {
+        private String venueName;
+        private String zone;
+        private String venueType;
+        private double distanceScore;
+        private String justification;
+
+        public String getVenueName() { return venueName; }
+        public void setVenueName(String venueName) { this.venueName = venueName; }
+        public String getZone() { return zone; }
+        public void setZone(String zone) { this.zone = zone; }
+        public String getVenueType() { return venueType; }
+        public void setVenueType(String venueType) { this.venueType = venueType; }
+        public double getDistanceScore() { return distanceScore; }
+        public void setDistanceScore(double distanceScore) { this.distanceScore = distanceScore; }
+        public String getJustification() { return justification; }
+        public void setJustification(String justification) { this.justification = justification; }
+    }
+}
+```
+
+## FILE: src/main/java/my/um/slotsync/dto/TimetableParseRequest.java
+
+```java
+package my.um.slotsync.dto;
+
+import jakarta.validation.constraints.NotBlank;
+import jakarta.validation.constraints.NotNull;
+import jakarta.validation.constraints.Size;
+
+import java.util.List;
+
+public class TimetableParseRequest {
+
+    @NotBlank
+    private String memberId;
+
+    @NotBlank
+    private String memberName;
+
+    public String getMemberId() { return memberId; }
+    public void setMemberId(String memberId) { this.memberId = memberId; }
+    public String getMemberName() { return memberName; }
+    public void setMemberName(String memberName) { this.memberName = memberName; }
+
+    public record ParsedBlock(
+            @NotNull DayOfWeekString dayOfWeek,
+            @NotNull String startTime,
+            @NotNull String endTime,
+            @NotNull String courseCode,
+            String activityType,
+            String venue) {}
+
+    /** Loose string wrapper so Jackson deserialization of AI output stays tolerant; normalized in the service. */
+    public enum DayOfWeekString { MONDAY, TUESDAY, WEDNESDAY, THURSDAY, FRIDAY, SATURDAY, SUNDAY }
+
+    public static class ParseResultResponse {
+        private String memberId;
+        private String memberName;
+        private int blocksParsed;
+        private List<BlockDto> blocks;
+
+        public String getMemberId() { return memberId; }
+        public void setMemberId(String memberId) { this.memberId = memberId; }
+        public String getMemberName() { return memberName; }
+        public void setMemberName(String memberName) { this.memberName = memberName; }
+        public int getBlocksParsed() { return blocksParsed; }
+        public void setBlocksParsed(int blocksParsed) { this.blocksParsed = blocksParsed; }
+        public List<BlockDto> getBlocks() { return blocks; }
+        public void setBlocks(List<BlockDto> blocks) { this.blocks = blocks; }
+    }
+
+    public static class BlockDto {
+        @Size(max = 10)
+        private String dayOfWeek;
+        private String startTime;
+        private String endTime;
+        private String courseCode;
+        private String activityType;
+        private String venue;
+
+        public String getDayOfWeek() { return dayOfWeek; }
+        public void setDayOfWeek(String dayOfWeek) { this.dayOfWeek = dayOfWeek; }
+        public String getStartTime() { return startTime; }
+        public void setStartTime(String startTime) { this.startTime = startTime; }
+        public String getEndTime() { return endTime; }
+        public void setEndTime(String endTime) { this.endTime = endTime; }
+        public String getCourseCode() { return courseCode; }
+        public void setCourseCode(String courseCode) { this.courseCode = courseCode; }
+        public String getActivityType() { return activityType; }
+        public void setActivityType(String activityType) { this.activityType = activityType; }
+        public String getVenue() { return venue; }
+        public void setVenue(String venue) { this.venue = venue; }
+    }
+}
+```
+
+## FILE: src/main/java/my/um/slotsync/model/ActivityType.java
+
+```java
+package my.um.slotsync.model;
+
+public enum ActivityType {
+    LECTURE, TUTORIAL, LAB, SEMINAR, OTHER
+}
+```
+
+## FILE: src/main/java/my/um/slotsync/model/BusySlotEntity.java
+
+```java
+package my.um.slotsync.model;
+
+import jakarta.persistence.*;
+import java.time.LocalTime;
+import java.util.UUID;
+
+@Entity
+@Table(name = "busy_slots", indexes = @Index(columnList = "study_group_id,dayOfWeek"))
+public class BusySlotEntity {
+
+    @Id
+    @GeneratedValue(strategy = GenerationType.UUID)
+    private UUID id;
+
+    @ManyToOne(fetch = FetchType.LAZY, optional = false)
+    @JoinColumn(name = "study_group_id")
+    private StudyGroup studyGroup;
+
+    @ManyToOne(fetch = FetchType.LAZY, optional = false)
+    @JoinColumn(name = "member_id")
+    private GroupMemberEntity member;
+
+    @Enumerated(EnumType.STRING)
+    @Column(nullable = false, length = 10)
+    private DayOfWeek dayOfWeek;
+
+    @Column(nullable = false)
+    private LocalTime startTime;
+
+    @Column(nullable = false)
+    private LocalTime endTime;
+
+    @Column(nullable = false, length = 20)
+    private String courseCode;
+
+    @Enumerated(EnumType.STRING)
+    @Column(nullable = false, length = 20)
+    private ActivityType activityType;
+
+    @Column(length = 120)
+    private String venue;
+
+    public UUID getId() { return id; }
+    public void setId(UUID id) { this.id = id; }
+    public StudyGroup getStudyGroup() { return studyGroup; }
+    public void setStudyGroup(StudyGroup studyGroup) { this.studyGroup = studyGroup; }
+    public GroupMemberEntity getMember() { return member; }
+    public void setMember(GroupMemberEntity member) { this.member = member; }
+    public DayOfWeek getDayOfWeek() { return dayOfWeek; }
+    public void setDayOfWeek(DayOfWeek dayOfWeek) { this.dayOfWeek = dayOfWeek; }
+    public LocalTime getStartTime() { return startTime; }
+    public void setStartTime(LocalTime startTime) { this.startTime = startTime; }
+    public LocalTime getEndTime() { return endTime; }
+    public void setEndTime(LocalTime endTime) { this.endTime = endTime; }
+    public String getCourseCode() { return courseCode; }
+    public void setCourseCode(String courseCode) { this.courseCode = courseCode; }
+    public ActivityType getActivityType() { return activityType; }
+    public void setActivityType(ActivityType activityType) { this.activityType = activityType; }
+    public String getVenue() { return venue; }
+    public void setVenue(String venue) { this.venue = venue; }
+}
+```
+
+## FILE: src/main/java/my/um/slotsync/model/CampusVenueEntity.java
+
+```java
+package my.um.slotsync.model;
+
+import jakarta.persistence.*;
+import java.math.BigDecimal;
+
+@Entity
+@Table(name = "campus_venues", uniqueConstraints = @UniqueConstraint(columnNames = "name"))
+public class CampusVenueEntity {
+
+    @Id
+    @GeneratedValue(strategy = GenerationType.UUID)
+    private UUID id;
+
+    @Column(nullable = false, unique = true, length = 120)
+    private String name;
+
+    @Column(length = 255)
+    private String description;
+
+    @Column(nullable = false, length = 40)
+    private String zone;
+
+    @Column(nullable = false, length = 30)
+    private String venueType;
+
+    @Column(nullable = false, precision = 9, scale = 6)
+    private BigDecimal latitude;
+
+    @Column(nullable = false, precision = 9, scale = 6)
+    private BigDecimal longitude;
+
+    private int capacity;
+
+    public UUID getId() { return id; }
+    public void setId(UUID id) { this.id = id; }
+    public String getName() { return name; }
+    public void setName(String name) { this.name = name; }
+    public String getDescription() { return description; }
+    public void setDescription(String description) { this.description = description; }
+    public String getZone() { return zone; }
+    public void setZone(String zone) { this.zone = zone; }
+    public String getVenueType() { return venueType; }
+    public void setVenueType(String venueType) { this.venueType = venueType; }
+    public BigDecimal getLatitude() { return latitude; }
+    public void setLatitude(BigDecimal latitude) { this.latitude = latitude; }
+    public BigDecimal getLongitude() { return longitude; }
+    public void setLongitude(BigDecimal longitude) { this.longitude = longitude; }
+    public int getCapacity() { return capacity; }
+    public void setCapacity(int capacity) { this.capacity = capacity; }
+}
+```
+
+## FILE: src/main/java/my/um/slotsync/model/DayOfWeek.java
+
+```java
+package my.um.slotsync.model;
+
+public enum DayOfWeek {
+    MONDAY, TUESDAY, WEDNESDAY, THURSDAY, FRIDAY, SATURDAY, SUNDAY;
+
+    public static DayOfWeek fromJava(java.time.DayOfWeek d) {
+        return switch (d) {
+            case MONDAY -> MONDAY;
+            case TUESDAY -> TUESDAY;
+            case WEDNESDAY -> WEDNESDAY;
+            case THURSDAY -> THURSDAY;
+            case FRIDAY -> FRIDAY;
+            case SATURDAY -> SATURDAY;
+            case SUNDAY -> SUNDAY;
+        };
+    }
+
+    public java.time.DayOfWeek toJava() {
+        return java.time.DayOfWeek.valueOf(name());
+    }
+}
+```
+
+## FILE: src/main/java/my/um/slotsync/model/GroupMemberEntity.java
+
+```java
+package my.um.slotsync.model;
+
+import jakarta.persistence.*;
+import java.util.UUID;
+
+@Entity
+@Table(name = "group_members",
+       uniqueConstraints = @UniqueConstraint(columnNames = {"study_group_id", "memberName"}))
+public class GroupMemberEntity {
+
+    @Id
+    @GeneratedValue(strategy = GenerationType.UUID)
+    private UUID id;
+
+    @ManyToOne(fetch = FetchType.LAZY, optional = false)
+    @JoinColumn(name = "study_group_id")
+    private StudyGroup studyGroup;
+
+    @Column(nullable = false)
+    private String memberName;
+
+    @Column(length = 512)
+    private String timetableImageRef;
+
+    public UUID getId() { return id; }
+    public void setId(UUID id) { this.id = id; }
+    public StudyGroup getStudyGroup() { return studyGroup; }
+    public void setStudyGroup(StudyGroup studyGroup) { this.studyGroup = studyGroup; }
+    public String getMemberName() { return memberName; }
+    public void setMemberName(String memberName) { this.memberName = memberName; }
+    public String getTimetableImageRef() { return timetableImageRef; }
+    public void setTimetableImageRef(String timetableImageRef) { this.timetableImageRef = timetableImageRef; }
+}
+```
+
+## FILE: src/main/java/my/um/slotsync/model/MeetingSessionEntity.java
+
+```java
+package my.um.slotsync.model;
+
+import jakarta.persistence.*;
+import java.time.LocalDate;
+import java.time.LocalDateTime;
+import java.util.UUID;
+
+@Entity
+@Table(name = "meeting_sessions")
+public class MeetingSessionEntity {
+
+    @Id
+    @GeneratedValue(strategy = GenerationType.UUID)
+    private UUID id;
+
+    @ManyToOne(fetch = FetchType.LAZY, optional = false)
+    @JoinColumn(name = "study_group_id")
+    private StudyGroup studyGroup;
+
+    @Enumerated(EnumType.STRING)
+    @Column(nullable = false, length = 10)
+    private DayOfWeek dayOfWeek;
+
+    @Column(nullable = false)
+    private LocalDateTime startDateTime;
+
+    @Column(nullable = false)
+    private LocalDateTime endDateTime;
+
+    @Column(length = 120)
+    private String venueName;
+
+    @Column(length = 500)
+    private String venueLocation;
+
+    private double proximityScore;
+
+    @Column(length = 2000)
+    private String projectTitle;
+
+    @Column(length = 20)
+    private String moduleCode;
+
+    @Column(length = 2000)
+    private String briefNotes;
+
+    @Column(columnDefinition = "TEXT")
+    private String agendaJson;
+
+    @Column(nullable = false)
+    private LocalDateTime createdAt = LocalDateTime.now();
+
+    @Column(nullable = false)
+    private LocalDate createdOn = LocalDate.now();
+
+    public UUID getId() { return id; }
+    public void setId(UUID id) { this.id = id; }
+    public StudyGroup getStudyGroup() { return studyGroup; }
+    public void setStudyGroup(StudyGroup studyGroup) { this.studyGroup = studyGroup; }
+    public DayOfWeek getDayOfWeek() { return dayOfWeek; }
+    public void setDayOfWeek(DayOfWeek dayOfWeek) { this.dayOfWeek = dayOfWeek; }
+    public LocalDateTime getStartDateTime() { return startDateTime; }
+    public void setStartDateTime(LocalDateTime startDateTime) { this.startDateTime = startDateTime; }
+    public LocalDateTime getEndDateTime() { return endDateTime; }
+    public void setEndDateTime(LocalDateTime endDateTime) { this.endDateTime = endDateTime; }
+    public String getVenueName() { return venueName; }
+    public void setVenueName(String venueName) { this.venueName = venueName; }
+    public String getVenueLocation() { return venueLocation; }
+    public void setVenueLocation(String venueLocation) { this.venueLocation = venueLocation; }
+    public double getProximityScore() { return proximityScore; }
+    public void setProximityScore(double proximityScore) { this.proximityScore = proximityScore; }
+    public String getProjectTitle() { return projectTitle; }
+    public void setProjectTitle(String projectTitle) { this.projectTitle = projectTitle; }
+    public String getModuleCode() { return moduleCode; }
+    public void setModuleCode(String moduleCode) { this.moduleCode = moduleCode; }
+    public String getBriefNotes() { return briefNotes; }
+    public void setBriefNotes(String briefNotes) { this.briefNotes = briefNotes; }
+    public String getAgendaJson() { return agendaJson; }
+    public void setAgendaJson(String agendaJson) { this.agendaJson = agendaJson; }
+    public LocalDateTime getCreatedAt() { return createdAt; }
+    public void setCreatedAt(LocalDateTime createdAt) { this.createdAt = createdAt; }
+    public LocalDate getCreatedOn() { return createdOn; }
+    public void setCreatedOn(LocalDate createdOn) { this.createdOn = createdOn; }
+}
+```
+
+## FILE: src/main/java/my/um/slotsync/model/StudyGroup.java
+
+```java
+package my.um.slotsync.model;
+
+import jakarta.persistence.*;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.UUID;
+
+@Entity
+@Table(name = "study_groups")
+public class StudyGroup {
+
+    @Id
+    @GeneratedValue(strategy = GenerationType.UUID)
+    private UUID id;
+
+    @Column(nullable = false)
+    private String name;
+
+    @Column(nullable = false)
+    private String moduleCode;
+
+    @OneToMany(mappedBy = "studyGroup", cascade = CascadeType.ALL, orphanRemoval = true)
+    private List<GroupMemberEntity> members = new ArrayList<>();
+
+    @OneToMany(mappedBy = "studyGroup", cascade = CascadeType.ALL, orphanRemoval = true)
+    private List<BusySlotEntity> busySlots = new ArrayList<>();
+
+    @OneToMany(mappedBy = "studyGroup", cascade = CascadeType.ALL, orphanRemoval = true)
+    private List<MeetingSessionEntity> meetings = new ArrayList<>();
+
+    public StudyGroup() {
+    }
+
+    public StudyGroup(String name, String moduleCode) {
+        this.name = name;
+        this.moduleCode = moduleCode;
+    }
+
+    public UUID getId() { return id; }
+    public void setId(UUID id) { this.id = id; }
+    public String getName() { return name; }
+    public void setName(String name) { this.name = name; }
+    public String getModuleCode() { return moduleCode; }
+    public void setModuleCode(String moduleCode) { this.moduleCode = moduleCode; }
+    public List<GroupMemberEntity> getMembers() { return members; }
+    public void setMembers(List<GroupMemberEntity> members) { this.members = members; }
+    public List<BusySlotEntity> getBusySlots() { return busySlots; }
+    public void setBusySlots(List<BusySlotEntity> busySlots) { this.busySlots = busySlots; }
+    public List<MeetingSessionEntity> getMeetings() { return meetings; }
+    public void setMeetings(List<MeetingSessionEntity> meetings) { this.meetings = meetings; }
+}
+```
+
+## FILE: src/main/java/my/um/slotsync/repository/BusySlotRepository.java
+
+```java
+package my.um.slotsync.repository;
+
+import my.um.slotsync.model.BusySlotEntity;
+import org.springframework.data.jpa.repository.JpaRepository;
+
+import java.util.List;
+import java.util.UUID;
+
+public interface BusySlotRepository extends JpaRepository<BusySlotEntity, UUID> {
+
+    List<BusySlotEntity> findByStudyGroupId(UUID groupId);
+
+    List<BusySlotEntity> findByStudyGroupIdAndMemberId(UUID groupId, UUID memberId);
+
+    void deleteByStudyGroupIdAndMemberId(UUID groupId, UUID memberId);
+}
+```
+
+## FILE: src/main/java/my/um/slotsync/repository/CampusVenueRepository.java
+
+```java
+package my.um.slotsync.repository;
+
+import my.um.slotsync.model.CampusVenueEntity;
+import org.springframework.data.jpa.repository.JpaRepository;
+
+import java.util.List;
+import java.util.UUID;
+
+public interface CampusVenueRepository extends JpaRepository<CampusVenueEntity, UUID> {
+
+    List<CampusVenueEntity> findByZone(String zone);
+}
+```
+
+## FILE: src/main/java/my/um/slotsync/repository/GroupMemberRepository.java
+
+```java
+package my.um.slotsync.repository;
+
+import my.um.slotsync.model.GroupMemberEntity;
+import org.springframework.data.jpa.repository.JpaRepository;
+
+import java.util.Optional;
+import java.util.UUID;
+
+public interface GroupMemberRepository extends JpaRepository<GroupMemberEntity, UUID> {
+
+    java.util.List<GroupMemberEntity> findByStudyGroupId(UUID groupId);
+
+    Optional<GroupMemberEntity> findByStudyGroupIdAndMemberName(UUID groupId, String memberName);
+
+    long countByStudyGroupId(UUID groupId);
+}
+```
+
+## FILE: src/main/java/my/um/slotsync/repository/MeetingSessionRepository.java
+
+```java
+package my.um.slotsync.repository;
+
+import my.um.slotsync.model.MeetingSessionEntity;
+import org.springframework.data.jpa.repository.JpaRepository;
+
+import java.util.UUID;
+
+public interface MeetingSessionRepository extends JpaRepository<MeetingSessionEntity, UUID> {
+}
+```
+
+## FILE: src/main/java/my/um/slotsync/repository/StudyGroupRepository.java
+
+```java
+package my.um.slotsync.repository;
+
+import my.um.slotsync.model.StudyGroup;
+import org.springframework.data.jpa.repository.JpaRepository;
+
+import java.util.UUID;
+
+public interface StudyGroupRepository extends JpaRepository<StudyGroup, UUID> {
+}
+```
+
+## FILE: src/main/java/my/um/slotsync/service/CalendarExportService.java
+
+```java
+package my.um.slotsync.service;
+
+import com.fasterxml.jackson.databind.ObjectMapper;
+import my.um.slotsync.dto.AgendaResponse;
+import my.um.slotsync.model.MeetingSessionEntity;
+import org.springframework.stereotype.Service;
+
+import java.time.LocalDateTime;
+import java.time.ZoneId;
+import java.time.format.DateTimeFormatter;
+import java.util.ArrayList;
+import java.util.List;
+
+/**
+ * Generates RFC 5545-compliant iCalendar files for meeting sessions.
+ */
+@Service
+public class CalendarExportService {
+
+    private static final DateTimeFormatter ICS_FORMAT = DateTimeFormatter.ofPattern("yyyyMMdd'T'HHmmss");
+    private static final String CRLF = "\r\n";
+
+    private final ObjectMapper objectMapper;
+
+    public CalendarExportService(ObjectMapper objectMapper) {
+        this.objectMapper = objectMapper;
+    }
+
+    public String generateIcs(MeetingSessionEntity meeting, ZoneId zone) {
+        AgendaResponse agenda = readAgenda(meeting);
+        String stamp = LocalDateTime.now(ZoneId.of("UTC")).format(ICS_FORMAT) + "Z";
+
+        StringBuilder sb = new StringBuilder();
+        line(sb, "BEGIN:VCALENDAR");
+        line(sb, "VERSION:2.0");
+        line(sb, "PRODID:-//SlotSync UM//EN");
+        line(sb, "CALSCALE:GREGORIAN");
+        line(sb, "METHOD:PUBLISH");
+        line(sb, "BEGIN:VEVENT");
+        line(sb, "UID:" + meeting.getId() + "@slotsync-um");
+        line(sb, "DTSTAMP:" + stamp);
+        line(sb, "DTSTART;TZID=" + zone.getId() + ":" + meeting.getStartDateTime().format(ICS_FORMAT));
+        line(sb, "DTEND;TZID=" + zone.getId() + ":" + meeting.getEndDateTime().format(ICS_FORMAT));
+        line(sb, "SUMMARY:" + escape(agenda != null && agenda.getMeetingTitle() != null
+                ? agenda.getMeetingTitle()
+                : "Group Meeting" + (meeting.getModuleCode() != null ? " (" + meeting.getModuleCode() + ")" : "")));
+        line(sb, "LOCATION:" + escape(buildLocation(meeting)));
+
+        StringBuilder description = new StringBuilder();
+        if (meeting.getProjectTitle() != null) {
+            description.append("Project: ").append(meeting.getProjectTitle()).append("\\n");
+        }
+        if (meeting.getVenueName() != null) {
+            description.append("Venue: ").append(meeting.getVenueName()).append("\\n");
+        }
+        if (agenda != null) {
+            description.append("\\nAGENDA:\\n");
+            for (AgendaResponse.AgendaItem item : nullSafe(agenda.getAgenda())) {
+                description.append(order(item.getOrder())).append(". ")
+                        .append(item.getTopic())
+                        .append(" (").append(item.getAllocatedMinutes()).append(" min)\\n");
+            }
+            description.append("\\nACTION ITEMS:\\n");
+            for (AgendaResponse.ActionItem item : nullSafe(agenda.getActionItems())) {
+                description.append("- ").append(item.getTaskDescription())
+                        .append(" [").append(item.getAssignee()).append(", due ")
+                        .append(item.getDueDate()).append("]\\n");
+            }
+        }
+        line(sb, "DESCRIPTION:" + escape(description.toString()));
+        line(sb, "END:VEVENT");
+        line(sb, "END:VCALENDAR");
+        return sb.toString();
+    }
+
+    private AgendaResponse readAgenda(MeetingSessionEntity meeting) {
+        if (meeting.getAgendaJson() == null) return null;
+        try {
+            return objectMapper.readValue(meeting.getAgendaJson(), AgendaResponse.class);
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
+    private String buildLocation(MeetingSessionEntity meeting) {
+        if (meeting.getVenueName() == null) return "Universiti Malaya";
+        return meeting.getVenueName() + (meeting.getVenueLocation() != null
+                ? ", " + meeting.getVenueLocation() + ", Universiti Malaya" : ", Universiti Malaya");
+    }
+
+    private int order(Integer order) {
+        return order == null ? 0 : order;
+    }
+
+    private <T> List<T> nullSafe(List<T> list) {
+        return list == null ? List.of() : list;
+    }
+
+    private void line(StringBuilder sb, String line) {
+        sb.append(line).append(CRLF);
+    }
+
+    /** Escapes per RFC 5545 section 3.3.11. */
+    private String escape(String text) {
+        return text.replace("\\", "\\\\")
+                .replace(";", "\\;")
+                .replace(",", "\\,")
+                .replaceAll("\r?\n", "\\n");
+    }
+}
+```
+
+## FILE: src/main/java/my/um/slotsync/service/IlmuApiService.java
+
+```java
+package my.um.slotsync.service;
+
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import my.um.slotsync.dto.AgendaResponse;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Value;
+import org.springframework.http.MediaType;
+import org.springframework.stereotype.Service;
+import org.springframework.web.client.RestClient;
+import org.springframework.web.client.RestClientException;
+
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Map;
+
+/**
+ * Client for the ILMU Console API (OpenAI-compatible /v1/chat/completions endpoint).
+ * Handles multimodal vision extraction of MAYA timetable screenshots and
+ * structured JSON agenda generation, with retry logic and error handling.
+ */
+@Service
+public class IlmuApiService {
+
+    private static final Logger log = LoggerFactory.getLogger(IlmuApiService.class);
+
+    private static final String TIMETABLE_SYSTEM_PROMPT = """
+            You are a precise timetable extraction engine for Universiti Malaya (UM) student timetables.
+            You will be given a screenshot of a student's MAYA class timetable.
+            Extract EVERY occupied class block visible in the timetable.
+
+            For each block return an object with exactly these fields:
+            - dayOfWeek: one of MONDAY, TUESDAY, WEDNESDAY, THURSDAY, FRIDAY, SATURDAY, SUNDAY
+            - startTime: 24-hour "HH:mm" start time of the class
+            - endTime: 24-hour "HH:mm" end time of the class
+            - courseCode: the UM course code, e.g. "WIA2001". Use the exact code shown; if unreadable, use "UNKNOWN".
+            - activityType: one of LECTURE, TUTORIAL, LAB, SEMINAR, OTHER
+            - venue: the location as shown, e.g. "DK1 FSKTM", "Makmal Komputer 2", "Kolej Kediaman 12". If unreadable, use "UNKNOWN".
+
+            Rules:
+            - Return ONLY a JSON object of the form {"blocks": [...]} with no markdown fences, no commentary.
+            - Do not invent blocks that are not visible; do not merge adjacent different activities.
+            - If the image contains no recognizable timetable, return {"blocks": []}.
+            """;
+
+    private static final String AGENDA_SYSTEM_PROMPT = """
+            You are a student project meeting planner for Universiti Malaya group study sessions.
+            Given the meeting context, produce a concise meeting agenda and assigned action items.
+
+            Return ONLY a JSON object with exactly this shape (no markdown fences, no commentary):
+            {
+              "meetingTitle": "short title",
+              "agenda": [
+                {"order": 1, "topic": "...", "description": "...", "allocatedMinutes": 10}
+              ],
+              "actionItems": [
+                {"assignee": "member name", "taskDescription": "...", "dueDate": "YYYY-MM-DD"}
+              ]
+            }
+            Keep the agenda to 3-6 items, total allocated minutes matching the meeting duration.
+            Use the provided member names for assignees where possible.
+            """;
+
+    private final RestClient restClient;
+    private final ObjectMapper objectMapper;
+
+    @Value("${ilmu.api.model:ilmu-3}")
+    private String model;
+
+    @Value("${ilmu.api.vision-model:ilmu-vision}")
+    private String visionModel;
+
+    @Value("${ilmu.api.max-retries:3}")
+    private int maxRetries;
+
+    public IlmuApiService(RestClient ilmuRestClient, ObjectMapper objectMapper) {
+        this.restClient = ilmuRestClient;
+        this.objectMapper = objectMapper;
+    }
+
+    /**
+     * Sends a base64-encoded MAYA timetable screenshot to the ILMU vision model and
+     * returns the raw parsed "blocks" array.
+     */
+    public JsonNode extractTimetableBlocks(String base64Image, String mimeType) {
+        Map<String, Object> payload = Map.of(
+                "model", visionModel,
+                "temperature", 0.1,
+                "messages", List.of(
+                        Map.of(
+                                "role", "system",
+                                "content", TIMETABLE_SYSTEM_PROMPT),
+                        Map.of(
+                                "role", "user",
+                                "content", List.of(
+                                        Map.of("type", "text", "text",
+                                                "Extract all occupied class blocks from this UM MAYA timetable screenshot."),
+                                        Map.of("type", "image_url", "image_url",
+                                                Map.of("url", "data:" + mimeType + ";base64," + base64Image))))));
+
+        String content = callWithRetry(payload, "timetable extraction");
+        return parseJsonField(content, "blocks");
+    }
+
+    /**
+     * Generates a meeting agenda and action items as structured JSON.
+     */
+    public AgendaResponse generateAgenda(String userContext) {
+        Map<String, Object> payload = Map.of(
+                "model", model,
+                "temperature", 0.4,
+                "response_format", Map.of("type", "json_object"),
+                "messages", List.of(
+                        Map.of("role", "system", "content", AGENDA_SYSTEM_PROMPT),
+                        Map.of("role", "user", "content", userContext)));
+
+        String content = callWithRetry(payload, "agenda generation");
+        try {
+            return objectMapper.readValue(content, AgendaResponse.class);
+        } catch (Exception e) {
+            throw new IlmuApiException("ILMU returned malformed agenda JSON: " + e.getMessage(), e);
+        }
+    }
+
+    /**
+     * Calls /chat/completions with exponential backoff. Retries on transport errors,
+     * 5xx responses and rate limits; fails fast on 4xx client errors.
+     */
+    private String callWithRetry(Map<String, Object> payload, String operation) {
+        RestClientException lastTransportError = null;
+
+        for (int attempt = 1; attempt <= maxRetries; attempt++) {
+            try {
+                JsonNode response = restClient.post()
+                        .uri("/chat/completions")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .body(payload)
+                        .retrieve()
+                        .body(JsonNode.class);
+
+                if (response == null || !response.has("choices")) {
+                    throw new IlmuApiException("ILMU API returned an unexpected response body");
+                }
+                JsonNode content = response.path("choices").path(0).path("message").path("content");
+                if (content.isMissingNode() || content.asText().isBlank()) {
+                    throw new IlmuApiException("ILMU API returned an empty completion");
+                }
+                return content.asText();
+
+            } catch (IlmuApiException e) {
+                throw e;
+            } catch (RestClientException e) {
+                lastTransportError = e;
+                int status = extractStatus(e);
+                if (status >= 400 && status < 500 && status != 429) {
+                    // Non-retryable client error (auth, bad request)
+                    throw new IlmuApiException("ILMU API rejected the request (" + status + ")", e);
+                }
+                log.warn("ILMU API {} attempt {}/{} failed: {}", operation, attempt, maxRetries, e.getMessage());
+                if (attempt < maxRetries) {
+                    sleep(attempt);
+                }
+            }
+        }
+        throw new IlmuApiException("ILMU API " + operation + " failed after " + maxRetries + " attempts", lastTransportError);
+    }
+
+    private void sleep(int attempt) {
+        try {
+            Thread.sleep(500L * (1L << (attempt - 1))); // 500ms, 1s, 2s...
+        } catch (InterruptedException ie) {
+            Thread.currentThread().interrupt();
+            throw new IlmuApiException("Interrupted while retrying ILMU API call", ie);
+        }
+    }
+
+    private int extractStatus(RestClientException e) {
+        Throwable cause = e;
+        while (cause != null) {
+            if (cause instanceof org.springframework.web.client.HttpStatusCodeException sc) {
+                return sc.getStatusCode().value();
+            }
+            cause = cause.getCause();
+        }
+        return -1;
+    }
+
+    /**
+     * Models occasionally wrap JSON in markdown fences or prose; find and parse the
+     * requested field defensively.
+     */
+    private JsonNode parseJsonField(String content, String field) {
+        String cleaned = content.trim();
+        if (cleaned.startsWith("```")) {
+            cleaned = cleaned.replaceAll("^```(json)?\\s*", "").replaceAll("\\s*```$", "");
+        }
+        try {
+            JsonNode root = objectMapper.readTree(cleaned);
+            JsonNode fieldNode = root.path(field);
+            if (fieldNode.isMissingNode() && root.isArray()) {
+                return root;
+            }
+            if (fieldNode.isMissingNode()) {
+                throw new IlmuApiException("ILMU response JSON is missing field '" + field + "'");
+            }
+            return fieldNode;
+        } catch (IlmuApiException e) {
+            throw e;
+        } catch (Exception e) {
+            // Last resort: grab the first {...} or [...] span in the raw text
+            String extracted = extractFirstJsonSpan(content);
+            if (extracted != null) {
+                try {
+                    JsonNode root = objectMapper.readTree(extracted);
+                    return root.path(field).isMissingNode() && root.isArray() ? root : root.path(field);
+                } catch (Exception ignored) {
+                    // fall through
+                }
+            }
+            throw new IlmuApiException("Could not parse ILMU response as JSON: " + e.getMessage(), e);
+        }
+    }
+
+    private String extractFirstJsonSpan(String text) {
+        for (char open : new char[]{'{', '['}) {
+            int start = text.indexOf(open);
+            if (start < 0) continue;
+            char close = open == '{' ? '}' : ']';
+            int depth = 0;
+            for (int i = start; i < text.length(); i++) {
+                char c = text.charAt(i);
+                if (c == open) depth++;
+                else if (c == close) {
+                    depth--;
+                    if (depth == 0) {
+                        return text.substring(start, i + 1);
+                    }
+                }
+            }
+        }
+        return null;
+    }
+
+    /** Domain exception translated to HTTP 502 by the global exception handler. */
+    public static class IlmuApiException extends RuntimeException {
+        public IlmuApiException(String message) { super(message); }
+        public IlmuApiException(String message, Throwable cause) { super(message, cause); }
+    }
+}
+```
+
+## FILE: src/main/java/my/um/slotsync/service/MeetingAgendaService.java
+
+```java
+package my.um.slotsync.service;
+
+import com.fasterxml.jackson.databind.ObjectMapper;
+import my.um.slotsync.dto.AgendaRequest;
+import my.um.slotsync.dto.AgendaResponse;
+import my.um.slotsync.model.MeetingSessionEntity;
+import my.um.slotsync.repository.MeetingSessionRepository;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+
+import java.util.stream.Collectors;
+
+@Service
+public class MeetingAgendaService {
+
+    private final IlmuApiService ilmuApiService;
+    private final MeetingSessionRepository meetingRepository;
+    private final ObjectMapper objectMapper;
+
+    public MeetingAgendaService(IlmuApiService ilmuApiService,
+                                MeetingSessionRepository meetingRepository,
+                                ObjectMapper objectMapper) {
+        this.ilmuApiService = ilmuApiService;
+        this.meetingRepository = meetingRepository;
+        this.objectMapper = objectMapper;
+    }
+
+    @Transactional
+    public AgendaResponse generateAgendaForMeeting(java.util.UUID meetingId, AgendaRequest request) {
+        MeetingSessionEntity meeting = meetingRepository.findById(meetingId)
+                .orElseThrow(() -> new TimetableService.ResourceNotFoundException("Meeting not found: " + meetingId));
+
+        String attendeeNames = meeting.getStudyGroup().getMembers().stream()
+                .map(m -> m.getMemberName())
+                .collect(Collectors.joining(", "));
+
+        long durationMinutes = java.time.Duration.between(
+                meeting.getStartDateTime(), meeting.getEndDateTime()).toMinutes();
+
+        StringBuilder context = new StringBuilder();
+        context.append("Project title: ").append(request.getProjectTitle()).append("\n");
+        if (request.getModuleCode() != null) context.append("Module code: ").append(request.getModuleCode()).append("\n");
+        context.append("Meeting duration: ").append(durationMinutes).append(" minutes\n");
+        context.append("Attendees: ").append(attendeeNames).append("\n");
+        if (request.getBriefNotes() != null) context.append("Brief notes: ").append(request.getBriefNotes()).append("\n");
+        if (request.getPastMeetingSummary() != null) context.append("Previous meeting summary: ").append(request.getPastMeetingSummary()).append("\n");
+
+        AgendaResponse agenda = ilmuApiService.generateAgenda(context.toString());
+        agenda.setMeetingId(meetingId.toString());
+
+        try {
+            meeting.setAgendaJson(objectMapper.writeValueAsString(agenda));
+        } catch (Exception e) {
+            throw new IlmuApiService.IlmuApiException("Failed to serialize generated agenda", e);
+        }
+        if (meeting.getProjectTitle() == null) {
+            meeting.setProjectTitle(request.getProjectTitle());
+        }
+        if (meeting.getModuleCode() == null) {
+            meeting.setModuleCode(request.getModuleCode());
+        }
+        meetingRepository.save(meeting);
+        return agenda;
+    }
+}
+```
+
+## FILE: src/main/java/my/um/slotsync/service/ScheduleOptimizerService.java
+
+```java
+package my.um.slotsync.service;
+
+import my.um.slotsync.dto.HeatmapResponse;
+import my.um.slotsync.dto.RecommendationResponse;
+import my.um.slotsync.model.BusySlotEntity;
+import my.um.slotsync.model.CampusVenueEntity;
+import my.um.slotsync.repository.BusySlotRepository;
+import my.um.slotsync.repository.CampusVenueRepository;
+import my.um.slotsync.repository.GroupMemberRepository;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+
+import java.math.BigDecimal;
+import java.time.LocalTime;
+import java.util.ArrayList;
+import java.util.Comparator;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.UUID;
+
+/**
+ * Aggregates group members' busy blocks into a weekly availability heatmap and
+ * finds optimal free meeting windows with UM campus proximity scoring.
+ */
+@Service
+public class ScheduleOptimizerService {
+
+    private static final Logger log = LoggerFactory.getLogger(ScheduleOptimizerService.class);
+
+    public static final LocalTime DAY_START = LocalTime.of(8, 0);
+    public static final LocalTime DAY_END = LocalTime.of(22, 0);
+    private static final int SLOT_MINUTES = 30;
+    private static final List<String> DAYS = List.of("MONDAY", "TUESDAY", "WEDNESDAY", "THURSDAY", "FRIDAY", "SATURDAY", "SUNDAY");
+    /** If a member had class within this long before the window, treat them as "coming from class". */
+    private static final int COMING_FROM_CLASS_MAX_GAP_MINUTES = 90;
+
+    private final BusySlotRepository busySlotRepository;
+    private final CampusVenueRepository campusVenueRepository;
+    private final GroupMemberRepository groupMemberRepository;
+
+    public ScheduleOptimizerService(BusySlotRepository busySlotRepository,
+                                    CampusVenueRepository campusVenueRepository,
+                                    GroupMemberRepository groupMemberRepository) {
+        this.busySlotRepository = busySlotRepository;
+        this.campusVenueRepository = campusVenueRepository;
+        this.groupMemberRepository = groupMemberRepository;
+    }
+
+    /**
+     * Builds the unified weekly heatmap: hourly slots 08:00-22:00 with conflict
+     * counts and free/busy member lists.
+     */
+    @Transactional(readOnly = true)
+    public HeatmapResponse buildHeatmap(UUID groupId, List<String> memberNames) {
+        List<BusySlotEntity> slots = busySlotRepository.findByStudyGroupId(groupId);
+        int totalMembers = (int) groupMemberRepository.countByStudyGroupId(groupId);
+
+        HeatmapResponse response = new HeatmapResponse();
+        response.setGroupId(groupId.toString());
+        response.setTotalMembers(totalMembers);
+
+        List<HeatmapResponse.DayHeatmap> days = new ArrayList<>();
+        for (String day : DAYS) {
+            HeatmapResponse.DayHeatmap dayHeatmap = new HeatmapResponse.DayHeatmap();
+            dayHeatmap.setDayOfWeek(day);
+            dayHeatmap.setHourlySlots(buildHourSlots(day, slots, memberNames));
+            days.add(dayHeatmap);
+        }
+        response.setDays(days);
+        return response;
+    }
+
+    private List<HeatmapResponse.HourSlot> buildHourSlots(String day, List<BusySlotEntity> allSlots,
+                                                          List<String> memberNames) {
+        List<BusySlotEntity> daySlots = allSlots.stream()
+                .filter(s -> s.getDayOfWeek().name().equals(day))
+                .toList();
+
+        List<HeatmapResponse.HourSlot> hourSlots = new ArrayList<>();
+        LocalTime cursor = DAY_START;
+        while (cursor.isBefore(DAY_END)) {
+            LocalTime slotEnd = cursor.plusHours(1);
+            HeatmapResponse.HourSlot slot = new HeatmapResponse.HourSlot();
+            slot.setStartTime(cursor.toString());
+            slot.setEndTime(slotEnd.toString());
+
+            List<String> busy = memberNames.stream()
+                    .filter(name -> isBusy(daySlots, name, cursor, slotEnd))
+                    .toList();
+            List<String> free = memberNames.stream()
+                    .filter(name -> !busy.contains(name))
+                    .toList();
+
+            slot.setBusyMembers(busy);
+            slot.setFreeMembers(free);
+            slot.setConflictCount(busy.size());
+            hourSlots.add(slot);
+            cursor = slotEnd;
+        }
+        return hourSlots;
+    }
+
+    private boolean isBusy(List<BusySlotEntity> daySlots, String memberName, LocalTime from, LocalTime to) {
+        return daySlots.stream()
+                .anyMatch(s -> s.getMember().getMemberName().equals(memberName)
+                        && s.getStartTime().isBefore(to)
+                        && s.getEndTime().isAfter(from));
+    }
+
+    /**
+     * Finds candidate free windows and ranks venue recommendations for each.
+     *
+     * @param durationMinutes      desired meeting length (30-120)
+     * @param preferredDays        optional filter, e.g. ["SATURDAY"]
+     * @param minAttendancePercent minimum attendance, 0-100
+     */
+    @Transactional(readOnly = true)
+    public List<RecommendationResponse.Recommendation> findRecommendations(
+            UUID groupId, int durationMinutes, List<String> preferredDays, int minAttendancePercent) {
+
+        List<BusySlotEntity> slots = busySlotRepository.findByStudyGroupId(groupId);
+        List<String> allMembers = groupMemberRepository.findByStudyGroupId(groupId).stream()
+                .map(m -> m.getMemberName())
+                .toList();
+        List<CampusVenueEntity> venues = campusVenueRepository.findAll();
+
+        List<String> dayFilter = (preferredDays == null || preferredDays.isEmpty())
+                ? DAYS : preferredDays.stream().map(String::toUpperCase).toList();
+
+        List<RecommendationResponse.Recommendation> recommendations = new ArrayList<>();
+        for (String day : dayFilter) {
+            if (!DAYS.contains(day)) continue;
+            recommendations.addAll(scanDayWindows(day, slots, allMembers, venues, durationMinutes, minAttendancePercent));
+        }
+
+        recommendations.sort(Comparator
+                .comparingDouble(RecommendationResponse.Recommendation::getAttendancePercent).reversed()
+                .thenComparing(r -> lowestVenueScore(r.getRecommendedVenues())));
+
+        return recommendations.stream().limit(10).toList();
+    }
+
+    private List<RecommendationResponse.Recommendation> scanDayWindows(
+            String day, List<BusySlotEntity> allSlots, List<String> allMembers,
+            List<CampusVenueEntity> venues, int durationMinutes, int minAttendancePercent) {
+
+        List<BusySlotEntity> daySlots = allSlots.stream()
+                .filter(s -> s.getDayOfWeek().name().equals(day))
+                .toList();
+
+        List<RecommendationResponse.Recommendation> result = new ArrayList<>();
+        // Step through the day in SLOT_MINUTES increments
+        LocalTime windowStart = DAY_START;
+        while (!windowStart.plusMinutes(durationMinutes).isAfter(DAY_END)) {
+            LocalTime windowEnd = windowStart.plusMinutes(durationMinutes);
+
+            List<String> available = allMembers.stream()
+                    .filter(name -> !isBusy(daySlots, name, windowStart, windowEnd))
+                    .toList();
+            int attendance = Math.round(available.size() * 100f / Math.max(1, allMembers.size()));
+            if (attendance >= minAttendancePercent && !available.isEmpty()) {
+                result.add(buildRecommendation(day, windowStart, windowEnd, durationMinutes,
+                        available, allMembers.size(), attendance, daySlots, venues));
+            }
+            windowStart = windowStart.plusMinutes(SLOT_MINUTES);
+        }
+
+        // Collapse overlapping windows with identical attendance into the earliest one per contiguous run
+        return collapseRuns(result);
+    }
+
+    private RecommendationResponse.Recommendation buildRecommendation(
+            String day, LocalTime start, LocalTime end, int durationMinutes,
+            List<String> available, int totalMembers, int attendance,
+            List<BusySlotEntity> daySlots, List<CampusVenueEntity> venues) {
+
+        RecommendationResponse.Recommendation rec = new RecommendationResponse.Recommendation();
+        rec.setDayOfWeek(day);
+        rec.setStartTime(start.toString());
+        rec.setEndTime(end.toString());
+        rec.setDurationMinutes(durationMinutes);
+        rec.setAvailableMembers(available);
+        rec.setAttendanceCount(available.size());
+        rec.setAttendancePercent(attendance);
+
+        // Determine which members are coming from a preceding class and where it ended
+        Set<String> originVenues = new HashSet<>();
+        List<String> comingFromClass = new ArrayList<>();
+        for (String member : available) {
+            daySlots.stream()
+                    .filter(s -> s.getMember().getMemberName().equals(member))
+                    .filter(s -> !s.getEndTime().isAfter(start))
+                    .filter(s -> s.getEndTime().plusMinutes(COMING_FROM_CLASS_MAX_GAP_MINUTES).isAfter(start))
+                    .max(Comparator.comparing(BusySlotEntity::getEndTime))
+                    .ifPresent(prev -> {
+                        comingFromClass.add(member);
+                        if (prev.getVenue() != null && !"UNKNOWN".equals(prev.getVenue())) {
+                            originVenues.add(prev.getVenue());
+                        }
+                    });
+        }
+        rec.setMembersComingFromClass(comingFromClass);
+        rec.setOriginVenues(List.copyOf(originVenues));
+        rec.setRecommendedVenues(rankVenues(originVenues, venues, available.size()));
+        return rec;
+    }
+
+    /**
+     * Ranks campus venues by proximity to members' previous-class venues plus a
+     * study-friendliness bonus. Lower score = better.
+     */
+    private List<RecommendationResponse.VenueRecommendation> rankVenues(
+            Set<String> originVenues, List<CampusVenueEntity> venues, int groupSize) {
+
+        List<RecommendationResponse.VenueRecommendation> ranked = new ArrayList<>();
+        List<CampusVenueEntity> origins = resolveOriginVenues(originVenues, venues);
+
+        for (CampusVenueEntity venue : venues) {
+            double distanceScore = origins.isEmpty()
+                    ? 0.5 // neutral when no one is coming from class
+                    : origins.stream().mapToDouble(o -> haversineKm(o, venue)).average().orElse(0.5);
+
+            double score = distanceScore
+                    + venueBonus(venue) // prefer purpose-built study spaces
+                    + capacityPenalty(venue, groupSize);
+
+            RecommendationResponse.VenueRecommendation vr = new RecommendationResponse.VenueRecommendation();
+            vr.setVenueName(venue.getName());
+            vr.setZone(venue.getZone());
+            vr.setVenueType(venue.getVenueType());
+            vr.setDistanceScore(Math.round(score * 100.0) / 100.0);
+            vr.setJustification(buildJustification(venue, distanceScore, origins.isEmpty(), groupSize));
+            ranked.add(vr);
+        }
+
+        ranked.sort(Comparator.comparingDouble(RecommendationResponse.VenueRecommendation::getDistanceScore));
+        return ranked.stream().limit(5).toList();
+    }
+
+    /** Maps a free-text class venue (e.g. "DK1 FSKTM") to the closest seeded campus venue. */
+    private List<CampusVenueEntity> resolveOriginVenues(Set<String> originVenues, List<CampusVenueEntity> venues) {
+        List<CampusVenueEntity> resolved = new ArrayList<>();
+        for (String origin : originVenues) {
+            String lower = origin.toLowerCase();
+            venues.stream()
+                    .filter(v -> fuzzyMatch(v.getName(), v.getZone(), lower))
+                    .findFirst()
+                    .ifPresent(resolved::add);
+        }
+        return resolved;
+    }
+
+    private boolean fuzzyMatch(String venueName, String zone, String originLower) {
+        String name = venueName.toLowerCase();
+        for (String token : originLower.split("[\\s,]+")) {
+            if (token.length() < 3) continue;
+            if (name.contains(token)) return true;
+        }
+        // zone keyword hints: "FSKTM", "KOLEJ KEDIAMAN 12" -> KK12, "PERPUSTAKAAN" etc.
+        if (originLower.contains("fsktm") || originLower.contains("makmal komputer")) return zone.equals("FSKTM");
+        if (originLower.contains("perpustakaan")) return zone.equals("CENTRAL_LIBRARY");
+        if (originLower.contains("perdanasiswa") || originLower.contains("kps")) return zone.equals("PERDANASISWA");
+        if (originLower.contains("kejuruteraan") || originLower.contains("engineering")) return zone.equals("ENGINEERING");
+        if (originLower.contains("sains") || originLower.contains("science")) return zone.equals("SCIENCE");
+        var kkMatcher = java.util.regex.Pattern.compile("k(elejan?|k)\\s*\\d+|kk\\s*(\\d+)").matcher(originLower);
+        if (kkMatcher.find() && zone.equals("RESIDENTIAL_COLLEGE")) {
+            String digits = java.util.regex.Pattern.compile("\\d+").matcher(kkMatcher.group());
+            if (digits.find() && name.contains("KK" + digits.group())) return true;
+        }
+        return false;
+    }
+
+    private double venueBonus(CampusVenueEntity venue) {
+        return switch (venue.getVenueType()) {
+            case "DISCUSSION_ROOM" -> 0.0;  // best for group work
+            case "STUDY_LOUNGE" -> 0.05;
+            case "COMPUTER_LAB" -> 0.1;
+            case "READING_HALL" -> 0.2;     // quiet, less suitable for group talk
+            case "FOYER" -> 0.25;
+            case "CAFETERIA" -> 0.3;
+            default -> 0.15;
+        };
+    }
+
+    private double capacityPenalty(CampusVenueEntity venue, int groupSize) {
+        return venue.getCapacity() < groupSize ? 0.5 : 0.0;
+    }
+
+    private String buildJustification(CampusVenueEntity venue, double distanceScore,
+                                      boolean neutral, int groupSize) {
+        StringBuilder sb = new StringBuilder();
+        if (neutral) {
+            sb.append("Central, well-known UM location");
+        } else {
+            sb.append(String.format("Approx. %.1f km from most members' previous classes", distanceScore));
+        }
+        if (venue.getVenueType().equals("DISCUSSION_ROOM")) sb.append("; purpose-built for group discussion");
+        if (venue.getCapacity() >= groupSize) sb.append(String.format("; seats %d", venue.getCapacity()));
+        return sb.toString();
+    }
+
+    /** Great-circle distance in km between two seeded venues. */
+    private double haversineKm(CampusVenueEntity a, CampusVenueEntity b) {
+        double lat1 = Math.toRadians(a.getLatitude().doubleValue());
+        double lat2 = Math.toRadians(b.getLatitude().doubleValue());
+        double dLat = Math.toRadians(b.getLatitude().doubleValue() - a.getLatitude().doubleValue());
+        double dLng = Math.toRadians(b.getLongitude().doubleValue() - a.getLongitude().doubleValue());
+        double h = Math.sin(dLat / 2) * Math.sin(dLat / 2)
+                + Math.cos(lat1) * Math.cos(lat2) * Math.sin(dLng / 2) * Math.sin(dLng / 2);
+        return 2 * 6371.0 * Math.asin(Math.sqrt(h));
+    }
+
+    private double lowestVenueScore(List<RecommendationResponse.VenueRecommendation> venues) {
+        return venues == null || venues.isEmpty()
+                ? Double.MAX_VALUE
+                : venues.get(0).getDistanceScore();
+    }
+
+    /**
+     * Keeps only the earliest window of each run of adjacent windows with the same
+     * attendance, so overlapping 60-minute candidates don't flood the response.
+     */
+    private List<RecommendationResponse.Recommendation> collapseRuns(
+            List<RecommendationResponse.Recommendation> windows) {
+        List<RecommendationResponse.Recommendation> collapsed = new ArrayList<>();
+        RecommendationResponse.Recommendation previous = null;
+        for (RecommendationResponse.Recommendation current : windows) {
+            boolean isContinuation = previous != null
+                    && current.getAttendancePercent() == previous.getAttendancePercent()
+                    && previous.getEndTime().equals(current.getStartTime());
+            if (!isContinuation) {
+                collapsed.add(current);
+            }
+            previous = current;
+        }
+        return collapsed;
+    }
+}
+```
+
+## FILE: src/main/java/my/um/slotsync/service/TimetableService.java
+
+```java
+package my.um.slotsync.service;
+
+import my.um.slotsync.model.ActivityType;
+import my.um.slotsync.model.BusySlotEntity;
+import my.um.slotsync.model.DayOfWeek;
+import my.um.slotsync.model.GroupMemberEntity;
+import my.um.slotsync.model.StudyGroup;
+import my.um.slotsync.repository.BusySlotRepository;
+import my.um.slotsync.repository.GroupMemberRepository;
+import my.um.slotsync.repository.StudyGroupRepository;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+
+import java.time.LocalTime;
+import java.time.format.DateTimeFormatter;
+import java.time.format.DateTimeParseException;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Locale;
+import java.util.UUID;
+
+/**
+ * Parses ILMU vision output into busy-slot entities and persists them.
+ */
+@Service
+public class TimetableService {
+
+    private static final Logger log = LoggerFactory.getLogger(TimetableService.class);
+    private static final DateTimeFormatter[] TIME_FORMATS = {
+            DateTimeFormatter.ofPattern("HH:mm"),
+            DateTimeFormatter.ofPattern("H:mm"),
+            DateTimeFormatter.ofPattern("HH.mm")
+    };
+
+    private final IlmuApiService ilmuApiService;
+    private final StudyGroupRepository studyGroupRepository;
+    private final GroupMemberRepository groupMemberRepository;
+    private final BusySlotRepository busySlotRepository;
+
+    public TimetableService(IlmuApiService ilmuApiService,
+                            StudyGroupRepository studyGroupRepository,
+                            GroupMemberRepository groupMemberRepository,
+                            BusySlotRepository busySlotRepository) {
+        this.ilmuApiService = ilmuApiService;
+        this.studyGroupRepository = studyGroupRepository;
+        this.groupMemberRepository = groupMemberRepository;
+        this.busySlotRepository = busySlotRepository;
+    }
+
+    @Transactional
+    public List<BusySlotEntity> parseAndPersistTimetable(UUID groupId, String memberId, String memberName,
+                                                         String base64Image, String mimeType) {
+        StudyGroup group = studyGroupRepository.findById(groupId)
+                .orElseThrow(() -> new ResourceNotFoundException("Study group not found: " + groupId));
+
+        GroupMemberEntity member = groupMemberRepository
+                .findByStudyGroupIdAndMemberName(groupId, memberName)
+                .orElseGet(() -> {
+                    GroupMemberEntity m = new GroupMemberEntity();
+                    m.setStudyGroup(group);
+                    m.setMemberName(memberName);
+                    m.setTimetableImageRef(memberId);
+                    return groupMemberRepository.save(m);
+                });
+
+        // Replace any previously parsed slots for re-uploads of the same member
+        busySlotRepository.deleteByStudyGroupIdAndMemberId(groupId, member.getId());
+
+        var blocks = ilmuApiService.extractTimetableBlocks(base64Image, mimeType);
+        List<BusySlotEntity> saved = new ArrayList<>();
+        for (var block : blocks) {
+            BusySlotEntity slot = toEntity(group, member, block);
+            if (slot != null) {
+                saved.add(busySlotRepository.save(slot));
+            } else {
+                log.warn("Skipping unparseable timetable block for member {}: {}", memberName, block);
+            }
+        }
+        log.info("Persisted {} busy slots for member {} in group {}", saved.size(), memberName, groupId);
+        return saved;
+    }
+
+    private BusySlotEntity toEntity(StudyGroup group, GroupMemberEntity member, var block) {
+        if (block == null || !block.isObject()) return null;
+        try {
+            BusySlotEntity slot = new BusySlotEntity();
+            slot.setStudyGroup(group);
+            slot.setMember(member);
+            slot.setDayOfWeek(DayOfWeek.valueOf(block.path("dayOfWeek").asText().trim().toUpperCase(Locale.ROOT)));
+            LocalTime start = parseTime(block.path("startTime").asText());
+            LocalTime end = parseTime(block.path("endTime").asText());
+            if (!start.isBefore(end)) return null;
+            slot.setStartTime(start);
+            slot.setEndTime(end);
+            slot.setCourseCode(truncate(block.path("courseCode").asText("UNKNOWN"), 20));
+            slot.setActivityType(parseActivity(block.path("activityType").asText("OTHER")));
+            String venue = block.path("venue").asText("UNKNOWN");
+            slot.setVenue(truncate(venue, 120));
+            return slot;
+        } catch (IllegalArgumentException | DateTimeParseException e) {
+            return null;
+        }
+    }
+
+    private LocalTime parseTime(String text) {
+        String t = text.trim();
+        for (DateTimeFormatter fmt : TIME_FORMATS) {
+            try {
+                return LocalTime.parse(t, fmt);
+            } catch (DateTimeParseException ignored) {
+                // try next format
+            }
+        }
+        // e.g. "8.30AM" / "0830"
+        String digits = t.replaceAll("[^0-9]", "");
+        if (digits.length() == 3 || digits.length() == 4) {
+            return LocalTime.of(Integer.parseInt(digits.substring(0, digits.length() - 2)),
+                    Integer.parseInt(digits.substring(digits.length() - 2)));
+        }
+        throw new DateTimeParseException("Unparseable time", t, 0);
+    }
+
+    private ActivityType parseActivity(String text) {
+        String t = text.trim().toUpperCase(Locale.ROOT);
+        for (ActivityType type : ActivityType.values()) {
+            if (type.name().startsWith(t) || t.contains(type.name())) return type;
+        }
+        return ActivityType.OTHER;
+    }
+
+    private String truncate(String value, int max) {
+        return value.length() <= max ? value : value.substring(0, max);
+    }
+
+    public static class ResourceNotFoundException extends RuntimeException {
+        public ResourceNotFoundException(String message) { super(message); }
+    }
+}
+```
+
+## FILE: src/main/java/my/um/slotsync/SlotSyncApplication.java
+
+```java
+package my.um.slotsync;
+
+import org.springframework.boot.SpringApplication;
+import org.springframework.boot.autoconfigure.SpringBootApplication;
+
+@SpringBootApplication
+public class SlotSyncApplication {
+
+    public static void main(String[] args) {
+        SpringApplication.run(SlotSyncApplication.class, args);
+    }
+}
+```
+
+## FILE: src/main/resources/application.yml
+
+```yaml
+spring:
+  application:
+    name: slotsync-um
+
+  datasource:
+    url: jdbc:postgresql://localhost:5432/slotsync
+    username: ${DB_USER:slotsync}
+    password: ${DB_PASSWORD:slotsync}
+    driver-class-name: org.postgresql.Driver
+
+  jpa:
+    hibernate:
+      ddl-auto: update
+    open-in-view: false
+    properties:
+      hibernate:
+        format_sql: true
+
+  servlet:
+    multipart:
+      max-file-size: 10MB
+      max-request-size: 10MB
+
+# ILMU Console API (OpenAI-compatible endpoint)
+ilmu:
+  api:
+    base-url: ${ILMU_API_BASE_URL:https://api.ilmu.ai/v1}
+    key: ${ILMU_API_KEY:}
+    model: ${ILMU_MODEL:ilmu-3}
+    vision-model: ${ILMU_VISION_MODEL:ilmu-vision}
+    max-retries: 3
+    timeout-seconds: 90
+
+logging:
+  level:
+    my.um.slotsync: DEBUG
+
+---
+# H2 in-memory profile for local testing: run with --spring.profiles.active=h2
+spring:
+  config:
+    activate:
+      on-profile: h2
+
+  datasource:
+    url: jdbc:h2:mem:slotsync;MODE=PostgreSQL;DB_CLOSE_DELAY=-1
+    username: sa
+    password:
+    driver-class-name: org.h2.Driver
+
+  jpa:
+    hibernate:
+      ddl-auto: create-drop
+
+  h2:
+    console:
+      enabled: true
+```
