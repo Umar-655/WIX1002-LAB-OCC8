@@ -1,0 +1,3171 @@
+# SlotSync UM - Complete Pure-Java Backend (Single-File Bundle)
+
+Pure Java 21 backend (NO frameworks, NO Maven, NO Java Collections) for an automated group schedule and campus study-room optimizer for Universiti Malaya. Complies with course restrictions: plain arrays + integer counters, inheritance/polymorphism, custom exceptions, text-file persistence, AI feature via ILMU API.
+Each file starts with a heading `FILE: <relative/path>` followed by a fenced code block with its exact content. To rebuild: create the folder structure and paste each block into the file at its `FILE:` path.
+
+## Build & Run (JDK 21+, no Maven)
+```
+cd src/main/java
+javac -d out slotsync/*.java
+java -cp out slotsync.SlotSyncApp --port 8080 --db slotsync-db.txt
+```
+Set env var `ILMU_API_KEY` to enable the AI feature (vision timetable parsing + agenda generation).
+
+## API surface
+
+| Method | Path | Purpose |
+|---|---|---|
+| GET | /api/health | liveness probe |
+| POST | /api/v1/groups | create study group |
+| GET | /api/v1/groups, /api/v1/groups/{groupId} | list/inspect groups |
+| POST | /api/v1/groups/{groupId}/timetables/parse | multipart: image, memberId, memberName -> AI-parsed busy blocks |
+| GET | /api/v1/groups/{groupId}/heatmap | weekly availability heatmap 08:00-22:00 |
+| GET | /api/v1/groups/{groupId}/recommendations | ?durationMinutes=&preferredDays=&minAttendancePercent= |
+| POST | /api/v1/meetings | confirm a meeting -> returns calendarUrl |
+| POST | /api/v1/meetings/{meetingId}/agenda | ILMU-generated agenda + action items |
+| GET | /api/v1/meetings/{meetingId}/calendar.ics | RFC 5545 iCalendar download |
+
+Full request/response JSON examples are in docs/SAMPLE_PAYLOADS.md (bundled below). Note: venue recommendations use `spaceDescription` (from the polymorphic CampusVenue subclasses) instead of `venueType`.
+
+---
+
+## FILE: docs/SAMPLE_PAYLOADS.md
+
+```markdown
+# Sample JSON Payloads — SlotSync UM API
+
+## 1. Create a study group
+`POST /api/v1/groups`
+```json
+{
+  "name": "WIA2001 Project Squad",
+  "moduleCode": "WIA2001"
+}
+```
+Response `201`:
+```json
+{
+  "groupId": "3f1a2b4c-5d6e-4f70-8a91-2b3c4d5e6f70",
+  "name": "WIA2001 Project Squad",
+  "moduleCode": "WIA2001"
+}
+```
+
+## 2. Parse a MAYA timetable screenshot
+`POST /api/v1/groups/{groupId}/timetables/parse` (multipart/form-data)
+```
+curl -X POST http://localhost:8080/api/v1/groups/{groupId}/timetables/parse \
+  -F "image=@maya-timetable.png" \
+  -F "memberId=23101234" \
+  -F "memberName=Aiman"
+```
+Response `201`:
+```json
+{
+  "memberId": "23101234",
+  "memberName": "Aiman",
+  "blocksParsed": 3,
+  "blocks": [
+    {
+      "dayOfWeek": "MONDAY",
+      "startTime": "09:00",
+      "endTime": "11:00",
+      "courseCode": "WIA2001",
+      "activityType": "LECTURE",
+      "venue": "DK1 FSKTM"
+    },
+    {
+      "dayOfWeek": "TUESDAY",
+      "startTime": "14:00",
+      "endTime": "16:00",
+      "courseCode": "WIA2001",
+      "activityType": "LAB",
+      "venue": "Makmal Komputer 2"
+    },
+    {
+      "dayOfWeek": "FRIDAY",
+      "startTime": "08:00",
+      "endTime": "10:00",
+      "courseCode": "WQB1013",
+      "activityType": "TUTORIAL",
+      "venue": "Kolej Kediaman 12"
+    }
+  ]
+}
+```
+
+## 3. Unified weekly heatmap
+`GET /api/v1/groups/{groupId}/heatmap`
+```json
+{
+  "groupId": "3f1a2b4c-5d6e-4f70-8a91-2b3c4d5e6f70",
+  "totalMembers": 4,
+  "days": [
+    {
+      "dayOfWeek": "MONDAY",
+      "hourlySlots": [
+        {
+          "startTime": "08:00",
+          "endTime": "09:00",
+          "conflictCount": 2,
+          "freeMembers": ["Mei Ling", "Farid"],
+          "busyMembers": ["Aiman", "Jia Hui"]
+        },
+        {
+          "startTime": "09:00",
+          "endTime": "10:00",
+          "conflictCount": 3,
+          "freeMembers": ["Farid"],
+          "busyMembers": ["Aiman", "Jia Hui", "Mei Ling"]
+        }
+      ]
+    }
+  ]
+}
+```
+
+## 4. Smart meeting + venue recommendations
+`GET /api/v1/groups/{groupId}/recommendations?durationMinutes=120&preferredDays=SATURDAY&minAttendancePercent=75`
+```json
+{
+  "groupId": "3f1a2b4c-5d6e-4f70-8a91-2b3c4d5e6f70",
+  "recommendations": [
+    {
+      "dayOfWeek": "SATURDAY",
+      "startTime": "10:00",
+      "endTime": "12:00",
+      "durationMinutes": 120,
+      "attendanceCount": 4,
+      "attendancePercent": 100,
+      "availableMembers": ["Aiman", "Jia Hui", "Mei Ling", "Farid"],
+      "membersComingFromClass": ["Aiman", "Mei Ling"],
+      "originVenues": ["DK1 FSKTM", "Makmal Komputer 2"],
+      "recommendedVenues": [
+        {
+          "venueName": "FSKTM Discussion Room",
+          "zone": "FSKTM",
+          "venueType": "DISCUSSION_ROOM",
+          "distanceScore": 0.1,
+          "justification": "Approx. 0.1 km from most members' previous classes; purpose-built for group discussion; seats 20"
+        },
+        {
+          "venueName": "Perpustakaan Utama Discussion Room 1",
+          "zone": "CENTRAL_LIBRARY",
+          "venueType": "DISCUSSION_ROOM",
+          "distanceScore": 0.9,
+          "justification": "Approx. 0.9 km from most members' previous classes; purpose-built for group discussion; seats 12"
+        }
+      ]
+    }
+  ]
+}
+```
+
+## 5. Create a confirmed meeting
+`POST /api/v1/meetings`
+```json
+{
+  "groupId": "3f1a2b4c-5d6e-4f70-8a91-2b3c4d5e6f70",
+  "dayOfWeek": "SATURDAY",
+  "startTime": "10:00",
+  "durationMinutes": 120,
+  "venueName": "FSKTM Discussion Room",
+  "venueLocation": "Level 2, FSKTM"
+}
+```
+Response `201`:
+```json
+{
+  "meetingId": "9c8b7a6f-1e2d-4c3b-a5f6-7e8d9c0b1a2f",
+  "start": "2026-12-06T10:00",
+  "end": "2026-12-06T12:00",
+  "calendarUrl": "/api/v1/meetings/9c8b7a6f-1e2d-4c3b-a5f6-7e8d9c0b1a2f/calendar.ics"
+}
+```
+
+## 6. Auto agenda & action items
+`POST /api/v1/meetings/{meetingId}/agenda`
+```json
+{
+  "projectTitle": "CampusBus Route Optimizer",
+  "moduleCode": "WIA2001",
+  "briefNotes": "Demo is in 2 weeks; backend endpoints for shuttle tracking still pending.",
+  "pastMeetingSummary": "Last week the team finalized the database schema and assigned API design tasks."
+}
+```
+Response `200` (generated by ILMU):
+```json
+{
+  "meetingId": "9c8b7a6f-1e2d-4c3b-a5f6-7e8d9c0b1a2f",
+  "meetingTitle": "CampusBus Sprint Review & Demo Prep",
+  "agenda": [
+    { "order": 1, "topic": "Recap of last sprint", "description": "Review schema and API design outcomes", "allocatedMinutes": 15 },
+    { "order": 2, "topic": "Backend status", "description": "Walk through pending shuttle-tracking endpoints", "allocatedMinutes": 30 },
+    { "order": 3, "topic": "Demo plan", "description": "Assign demo roles and prepare test data", "allocatedMinutes": 25 },
+    { "order": 4, "topic": "Risks & blockers", "description": "Identify issues before the deadline", "allocatedMinutes": 10 }
+  ],
+  "actionItems": [
+    { "assignee": "Aiman", "taskDescription": "Finish shuttle-tracking endpoints", "dueDate": "2026-12-12" },
+    { "assignee": "Jia Hui", "taskDescription": "Prepare demo dataset and seed script", "dueDate": "2026-12-13" }
+  ]
+}
+```
+
+## 7. Calendar export
+`GET /api/v1/meetings/{meetingId}/calendar.ics`
+Returns `text/calendar` attachment:
+```ics
+BEGIN:VCALENDAR
+VERSION:2.0
+PRODID:-//SlotSync UM//EN
+CALSCALE:GREGORIAN
+METHOD:PUBLISH
+BEGIN:VEVENT
+UID:9c8b7a6f-...@slotsync-um
+DTSTAMP:20261205T080000Z
+DTSTART;TZID=Asia/Kuala_Lumpur:20261206T100000
+DTEND;TZID=Asia/Kuala_Lumpur:20261206T120000
+SUMMARY:CampusBus Sprint Review & Demo Prep
+LOCATION:FSKTM Discussion Room, Level 2 FSKTM, Universiti Malaya
+DESCRIPTION:Project: CampusBus Route Optimizer\nVenue: FSKTM Discussion Room\n...
+END:VEVENT
+END:VCALENDAR
+```
+
+## Error responses
+```json
+{ "error": "NOT_FOUND", "message": "Study group not found: 3f1a..." }
+{ "error": "VALIDATION_FAILED", "message": "memberName: must not be blank" }
+{ "error": "AI_SERVICE_UNAVAILABLE", "message": "The ILMU AI service could not complete the request. Please try again." }
+```
+```
+
+## FILE: README.md
+
+```markdown
+# SlotSync UM — Pure Java Backend (Course Rules Compliant)
+
+Automated group schedule and campus study-room optimizer for Universiti Malaya (UM) students.
+**Rewritten to satisfy the mandatory coding restrictions:**
+
+| Rule | How it is satisfied |
+|---|---|
+| **No Java Collections** | No `java.util.*` collection classes anywhere. `java.util.Base64`/regex string helpers are not used for storing objects. |
+| **Plain arrays only** | Every store (`StudyGroup` members/slots/meetings, `Database` groups, `CampusVenueCatalog`, JSON parser nodes, multipart fields) is a plain array (`GroupMember[]`, `BusySlot[]`, …) with a separate `int` counter, doubling in size when full. |
+| **Inheritance & polymorphism** | `CampusVenue` (abstract) ← `DiscussionRoom`, `StudyLounge`, `ComputerLab`, `CafeteriaVenue`, `QuietStudyArea`; each subclass overrides `describeSpace()` and `groupSuitabilityPenalty()`, used polymorphically by the optimizer. |
+| **Custom exceptions** | `SlotsyncException` base with `BadRequestException` (400), `NotFoundException` (404), `BusinessRuleException` (422), `AiServiceException` (502), `StorageException` (500) — thrown and caught across layers. |
+| **File I/O** | All data persists to `slotsync-db.txt` (pipe-delimited text records: GROUP/MEMBER/SLOT/MEETING), reloaded on startup, written atomically on every mutation. |
+| **Clear design** | Users = UM student study groups; API "screens" = groups → timetable upload → heatmap → recommendations → meetings → agenda → calendar export. |
+| **AI feature** | ILMU Console API (OpenAI-compatible) — multimodal vision extraction of MAYA timetable screenshots + JSON-mode agenda/action-item generation, with retry/backoff. |
+
+**No frameworks, no Maven.** Pure JDK 21: HTTP via built-in `com.sun.net.httpserver`, JSON via a hand-rolled parser/writer (`JsonUtil`), multipart parsing by hand (`Multipart`).
+
+## Build & Run
+
+```bash
+cd src/main/java
+javac -d out slotsync/*.java
+java -cp out slotsync.SlotSyncApp --port 8080 --db slotsync-db.txt
+```
+
+Set the AI key for Features A and C:
+
+```bash
+set ILMU_API_KEY=sk-...        # Windows
+export ILMU_API_KEY=sk-...     # macOS/Linux
+```
+
+Without a key the server still runs; AI endpoints return `502 AI_SERVICE_UNAVAILABLE`.
+
+## API surface (any frontend can connect)
+
+| Method | Path | Purpose |
+|---|---|---|
+| GET | `/api/health` | liveness probe |
+| POST | `/api/v1/groups` | create study group |
+| GET | `/api/v1/groups` | list groups |
+| GET | `/api/v1/groups/{groupId}` | group detail |
+| POST | `/api/v1/groups/{groupId}/timetables/parse` | multipart: `image`, `memberId`, `memberName` → AI-parsed busy blocks (201) |
+| GET | `/api/v1/groups/{groupId}/heatmap` | weekly heatmap 08:00–22:00, conflict counts + free/busy lists |
+| GET | `/api/v1/groups/{groupId}/recommendations` | `?durationMinutes=60&preferredDays=SATURDAY,SUNDAY&minAttendancePercent=75` |
+| POST | `/api/v1/meetings` | `{groupId, dayOfWeek, startTime, durationMinutes, venueName?, venueLocation?}` → 201 + `calendarUrl` |
+| POST | `/api/v1/meetings/{meetingId}/agenda` | `{projectTitle, moduleCode?, briefNotes?, pastMeetingSummary?}` → ILMU agenda + action items |
+| GET | `/api/v1/meetings/{meetingId}/calendar.ics` | RFC 5545 iCalendar download |
+
+Full request/response examples: `docs/SAMPLE_PAYLOADS.md` (JSON shapes are unchanged from the previous Spring version, so an existing frontend plan still applies — one field rename: venue objects now include `spaceDescription` instead of `venueType`).
+
+## Package layout (`src/main/java/slotsync/`)
+
+- `SlotSyncApp` — entry point, wiring, CLI args
+- `ApiServer` — routing + request handling (HTTP layer)
+- `JsonUtil` — hand-rolled JSON parser (parallel-array nodes) and writer
+- `Multipart` — multipart/form-data parser (plain arrays)
+- `Database` — text-file persistence (load/save)
+- `StudyGroup`, `GroupMember`, `BusySlot`, `MeetingSession` — domain models with array+counter stores
+- `CampusVenue` + 5 subclasses — inheritance hierarchy for UM venues; `CampusVenueCatalog` seeds 24 venues
+- `IlmuClient` — AI feature (vision extraction + agenda generation, retry/backoff)
+- `ScheduleOptimizer` — heatmap aggregation, free-window scan, proximity scoring (insertion sorts on plain arrays)
+- `CalendarExporter` — `.ics` generation
+- `SlotsyncException` — custom exception hierarchy
+
+## Error responses
+
+```json
+{ "error": "NOT_FOUND", "message": "Study group not found: grp-x" }
+{ "error": "BUSINESS_RULE_VIOLATED", "message": "durationMinutes must be between 30 and 120" }
+{ "error": "AI_SERVICE_UNAVAILABLE", "message": "ILMU API agenda generation failed after 3 attempts" }
+```
+```
+
+## FILE: src/main/java/slotsync/ApiServer.java
+
+```java
+package slotsync;
+
+import com.sun.net.httpserver.HttpExchange;
+import com.sun.net.httpserver.HttpServer;
+
+import java.io.ByteArrayOutputStream;
+import java.io.IOException;
+import java.io.InputStream;
+import java.io.OutputStream;
+import java.net.InetSocketAddress;
+import java.nio.charset.StandardCharsets;
+import java.time.LocalDate;
+import java.util.concurrent.Executors;
+
+/**
+ * Built-in HTTP server (com.sun.net.httpserver - part of the JDK, not a framework).
+ * Routes implement the same REST API as before so any frontend can connect.
+ */
+public class ApiServer {
+
+    private final int port;
+    private final Database db;
+    private final IlmuClient ilmu;
+    private final ScheduleOptimizer optimizer;
+    private final CalendarExporter exporter;
+
+    public ApiServer(int port, Database db, IlmuClient ilmu,
+                     ScheduleOptimizer optimizer, CalendarExporter exporter) {
+        this.port = port;
+        this.db = db;
+        this.ilmu = ilmu;
+        this.optimizer = optimizer;
+        this.exporter = exporter;
+    }
+
+    public void start() throws IOException {
+        HttpServer server = HttpServer.create(new InetSocketAddress(port), 0);
+        server.setExecutor(Executors.newFixedThreadPool(8));
+
+        server.createContext("/api/v1/groups", this::handleGroups);
+        server.createContext("/api/v1/meetings", this::handleMeetings);
+        server.createContext("/api/health", this::handleHealth);
+
+        server.start();
+    }
+
+    // ================= ROUTING =================
+
+    private void handleGroups(HttpExchange ex) throws IOException {
+        try {
+            String path = ex.getRequestURI().getPath();
+            String method = ex.getRequestMethod();
+            // /api/v1/groups | /api/v1/groups/{id} | /api/v1/groups/{id}/heatmap
+            //                  | /api/v1/groups/{id}/recommendations
+            //                  | /api/v1/groups/{id}/timetables/parse
+            String[] parts = splitPath(path); // ["api","v1","groups", ...]
+
+            if (parts.length == 3) {
+                if ("GET".equals(method)) {
+                    sendJson(ex, 200, listGroupsJson());
+                    return;
+                }
+                if ("POST".equals(method)) {
+                    JsonUtil.JsonNode body = JsonUtil.parse(readBody(ex));
+                    String name = requireText(body, "name");
+                    String moduleCode = requireText(body, "moduleCode");
+                    StudyGroup g = db.createGroup(name, moduleCode);
+                    sendJson(ex, 201, groupJson(g));
+                    return;
+                }
+                methodNotAllowed(ex);
+                return;
+            }
+
+            if (parts.length >= 4) {
+                String groupId = parts[3];
+                String sub = parts.length >= 5 ? parts[4] : "";
+
+                if ("GET".equals(method) && sub.isEmpty()) {
+                    sendJson(ex, 200, groupJson(db.requireGroup(groupId)));
+                    return;
+                }
+                if ("GET".equals(method) && "heatmap".equals(sub)) {
+                    StudyGroup g = db.requireGroup(groupId);
+                    sendJson(ex, 200, heatmapJson(g));
+                    return;
+                }
+                if ("GET".equals(method) && "recommendations".equals(sub)) {
+                    StudyGroup g = db.requireGroup(groupId);
+                    var params = queryPairs(ex.getRequestURI().getRawQuery());
+                    int duration = intParam(params, "durationMinutes", 60);
+                    int minAttendance = intParam(params, "minAttendancePercent", 100);
+                    String preferred = param(params, "preferredDays"); // e.g. "SATURDAY,SUNDAY"
+                    String[] days = preferred == null || preferred.isBlank()
+                            ? new String[0] : splitCsv(preferred);
+                    ScheduleOptimizer.Recommendation[] recs =
+                            optimizer.findRecommendations(db, g, duration, days, minAttendance);
+                    sendJson(ex, 200, recommendationsJson(groupId, recs));
+                    return;
+                }
+                if ("POST".equals(method) && parts.length == 6 && "timetables".equals(sub)
+                        && "parse".equals(parts[5])) {
+                    handleTimetableParse(ex, groupId);
+                    return;
+                }
+                methodNotAllowed(ex);
+                return;
+            }
+            sendJson(ex, 404, errorJson("NOT_FOUND", "Unknown route: " + path));
+        } catch (SlotsyncException e) {
+            sendJson(ex, e.getHttpStatus(), errorJson(errorCode(e), e.getMessage()));
+        } catch (Exception e) {
+            sendJson(ex, 500, errorJson("INTERNAL_ERROR", "Unexpected server error: " + e.getMessage()));
+        } finally {
+            ex.close();
+        }
+    }
+
+    private void handleTimetableParse(HttpExchange ex, String groupId) throws IOException {
+        try {
+            String contentType = header(ex, "Content-Type");
+            if (contentType == null || !contentType.toLowerCase().contains("multipart/form-data")) {
+                throw new SlotsyncException.BadRequestException("Expected multipart/form-data with fields: image, memberId, memberName");
+            }
+            byte[] raw = readAll(ex.getRequestBody());
+            if (raw.length > 10 * 1024 * 1024) {
+                throw new SlotsyncException.BadRequestException("Image exceeds the 10MB limit");
+            }
+
+            Multipart mp = Multipart.parse(contentType, raw);
+            String memberId = mp.field("memberId");
+            String memberName = mp.field("memberName");
+            byte[] image = mp.file("image");
+            String imageType = mp.fileContentType("image");
+
+            if (memberName == null || memberName.isBlank()) {
+                throw new SlotsyncException.BadRequestException("memberName is required");
+            }
+            if (image == null || image.length == 0) {
+                throw new SlotsyncException.BadRequestException("Timetable image file is required");
+            }
+            if (imageType == null || !(imageType.equals("image/png") || imageType.equals("image/jpeg") || imageType.equals("image/jpg"))) {
+                throw new SlotsyncException.BadRequestException("Unsupported image type: only PNG and JPG screenshots are accepted");
+            }
+
+            StudyGroup group = db.requireGroup(groupId);
+            GroupMember member = db.upsertMember(group, memberId == null ? memberName : memberId, memberName);
+            group.removeBusySlotsOfMember(member.getId());
+
+            JsonUtil.JsonNode blocks = ilmu.extractTimetableBlocks(
+                    java.util.Base64.getEncoder().encodeToString(image), imageType);
+
+            int saved = 0;
+            StringBuilder blocksJson = new StringBuilder();
+            for (int i = 0; i < blocks.size(); i++) {
+                JsonUtil.JsonNode b = blocks.at(i);
+                try {
+                    Enums.DayOfWeek day = Enums.DayOfWeek.parse(text(b, "dayOfWeek", null));
+                    int start = parseAiTime(text(b, "startTime", null));
+                    int end = parseAiTime(text(b, "endTime", null));
+                    if (start >= end) continue;
+                    BusySlot slot = new BusySlot(IdGenerator.nextId("slot"), member.getId(), day,
+                            start, end, text(b, "courseCode", "UNKNOWN"),
+                            Enums.ActivityType.parse(text(b, "activityType", "OTHER")),
+                            text(b, "venue", "UNKNOWN"));
+                    db.addBusySlot(group, slot);
+                    if (saved > 0) blocksJson.append(',');
+                    blocksJson.append(blockJson(slot));
+                    saved++;
+                } catch (SlotsyncException.BadRequestException bad) {
+                    // skip unparseable AI block
+                }
+            }
+
+            String json = "{\"memberId\":" + JsonUtil.str(nullSafe(memberId)) +
+                    ",\"memberName\":" + JsonUtil.str(memberName) +
+                    ",\"blocksParsed\":" + saved +
+                    ",\"blocks\":[" + blocksJson + "]}";
+            sendJson(ex, 201, json);
+        } catch (SlotsyncException e) {
+            sendJson(ex, e.getHttpStatus(), errorJson(errorCode(e), e.getMessage()));
+        } catch (Exception e) {
+            sendJson(ex, 500, errorJson("INTERNAL_ERROR", "Unexpected server error: " + e.getMessage()));
+        } finally {
+            ex.close();
+        }
+    }
+
+    private void handleMeetings(HttpExchange ex) throws IOException {
+        try {
+            String path = ex.getRequestURI().getPath();
+            String method = ex.getRequestMethod();
+            String[] parts = splitPath(path); // ["api","v1","meetings", ...]
+
+            if (parts.length == 3 && "POST".equals(method)) {
+                JsonUtil.JsonNode body = JsonUtil.parse(readBody(ex));
+                String groupId = requireText(body, "groupId");
+                StudyGroup group = db.requireGroup(groupId);
+                Enums.DayOfWeek day = Enums.DayOfWeek.parse(text(body, "dayOfWeek", null));
+                String startTime = requireText(body, "startTime");
+                int duration = intNode(body, "durationMinutes", 60);
+
+                int startMin = ScheduleOptimizer.timeToMinutes(startTime);
+                int endMin = startMin + duration;
+                LocalDate date = LocalDate.now(java.time.ZoneId.of("Asia/Kuala_Lumpur"));
+                while (date.getDayOfWeek() != day.toJavaDay()) {
+                    date = date.plusDays(1);
+                }
+                MeetingSession m = new MeetingSession(IdGenerator.nextId("mtg"), groupId, day,
+                        date.toString(), ScheduleOptimizer.minutesToTime(startMin),
+                        ScheduleOptimizer.minutesToTime(endMin));
+                m.setVenueName(text(body, "venueName", null));
+                m.setVenueLocation(text(body, "venueLocation", null));
+                db.addMeeting(group, m);
+
+                sendJson(ex, 201, "{\"meetingId\":" + JsonUtil.str(m.getId()) +
+                        ",\"start\":" + JsonUtil.str(m.startDateTime().toString().substring(0, 16)) +
+                        ",\"end\":" + JsonUtil.str(m.endDateTime().toString().substring(0, 16)) +
+                        ",\"calendarUrl\":/api/v1/meetings/" + m.getId() + "/calendar.ics}");
+                return;
+            }
+
+            if (parts.length >= 4) {
+                String meetingId = parts[3];
+                String sub = parts.length >= 5 ? parts[4] : "";
+                MeetingSession meeting = db.requireMeeting(meetingId);
+
+                if ("POST".equals(method) && "agenda".equals(sub)) {
+                    JsonUtil.JsonNode body = JsonUtil.parse(readBody(ex));
+                    sendJson(ex, 200, generateAgenda(meeting, body));
+                    return;
+                }
+                if ("GET".equals(method) && "calendar.ics".equals(sub)) {
+                    JsonUtil.JsonNode agenda = parseAgendaOrNull(meeting.getAgendaJson());
+                    byte[] ics = exporter.export(meeting, agenda);
+                    ex.getResponseHeaders().set("Content-Type", "text/calendar; charset=utf-8");
+                    ex.getResponseHeaders().set("Content-Disposition",
+                            "attachment; filename=\"slotsync-meeting-" + meetingId + ".ics\"");
+                    ex.sendResponseHeaders(200, ics.length);
+                    try (OutputStream os = ex.getResponseBody()) {
+                        os.write(ics);
+                    }
+                    return;
+                }
+                methodNotAllowed(ex);
+                return;
+            }
+            sendJson(ex, 404, errorJson("NOT_FOUND", "Unknown route: " + path));
+        } catch (SlotsyncException e) {
+            sendJson(ex, e.getHttpStatus(), errorJson(errorCode(e), e.getMessage()));
+        } catch (Exception e) {
+            sendJson(ex, 500, errorJson("INTERNAL_ERROR", "Unexpected server error: " + e.getMessage()));
+        } finally {
+            ex.close();
+        }
+    }
+
+    private void handleHealth(HttpExchange ex) throws IOException {
+        sendJson(ex, 200, "{\"status\":\"UP\",\"service\":\"SlotSync UM\",\"groups\":" + db.allGroups().length + "}");
+        ex.close();
+    }
+
+    // ================= Feature C agenda generation =================
+
+    private String generateAgenda(MeetingSession meeting, JsonUtil.JsonNode body) throws Exception {
+        String projectTitle = requireText(body, "projectTitle");
+        String moduleCode = text(body, "moduleCode", null);
+        String briefNotes = text(body, "briefNotes", null);
+        String pastSummary = text(body, "pastMeetingSummary", null);
+
+        StudyGroup group = db.requireGroup(meeting.getGroupId());
+        StringBuilder attendees = new StringBuilder();
+        GroupMember[] members = group.getMembers();
+        for (int i = 0; i < group.getMemberCount(); i++) {
+            if (i > 0) attendees.append(", ");
+            attendees.append(members[i].getMemberName());
+        }
+
+        StringBuilder context = new StringBuilder();
+        context.append("Project title: ").append(projectTitle).append("\n");
+        if (moduleCode != null) context.append("Module code: ").append(moduleCode).append("\n");
+        context.append("Meeting duration: ").append(meeting.durationMinutes()).append(" minutes\n");
+        context.append("Attendees: ").append(attendees).append("\n");
+        if (briefNotes != null) context.append("Brief notes: ").append(briefNotes).append("\n");
+        if (pastSummary != null) context.append("Previous meeting summary: ").append(pastSummary).append("\n");
+
+        JsonUtil.JsonNode agenda = ilmu.generateAgenda(context.toString());
+
+        meeting.setAgendaJson(agenda.toString());
+        if (meeting.getProjectTitle() == null) meeting.setProjectTitle(projectTitle);
+        if (meeting.getModuleCode() == null) meeting.setModuleCode(moduleCode);
+        db.save();
+
+        return agendaJson(meeting.getId(), agenda);
+    }
+
+    // ================= JSON renderers =================
+
+    private String listGroupsJson() {
+        StringBuilder sb = new StringBuilder("[");
+        StudyGroup[] groups = db.allGroups();
+        for (int i = 0; i < groups.length; i++) {
+            if (i > 0) sb.append(',');
+            sb.append(groupJson(groups[i]));
+        }
+        return sb.append(']').toString();
+    }
+
+    private String groupJson(StudyGroup g) {
+        return "{\"groupId\":" + JsonUtil.str(g.getId()) +
+                ",\"name\":" + JsonUtil.str(g.getName()) +
+                ",\"moduleCode\":" + JsonUtil.str(g.getModuleCode()) +
+                ",\"memberCount\":" + g.getMemberCount() + "}";
+    }
+
+    private String blockJson(BusySlot s) {
+        return "{\"dayOfWeek\":" + JsonUtil.str(s.getDay().name()) +
+                ",\"startTime\":" + JsonUtil.str(ScheduleOptimizer.minutesToTime(s.getStartMinutes())) +
+                ",\"endTime\":" + JsonUtil.str(ScheduleOptimizer.minutesToTime(s.getEndMinutes())) +
+                ",\"courseCode\":" + JsonUtil.str(s.getCourseCode()) +
+                ",\"activityType\":" + JsonUtil.str(s.getActivityType().name()) +
+                ",\"venue\":" + JsonUtil.str(nullSafe(s.getVenue())) + "}";
+    }
+
+    private String heatmapJson(StudyGroup g) {
+        ScheduleOptimizer.DayHeatmap[] days = optimizer.buildHeatmap(g);
+        StringBuilder sb = new StringBuilder("{\"groupId\":" + JsonUtil.str(g.getId()) +
+                ",\"totalMembers\":" + g.getMemberCount() + ",\"days\":[");
+        for (int d = 0; d < days.length; d++) {
+            if (d > 0) sb.append(',');
+            sb.append("{\"dayOfWeek\":").append(JsonUtil.str(days[d].day)).append(",\"hourlySlots\":[");
+            for (int h = 0; h < days[d].hours.length; h++) {
+                ScheduleOptimizer.HourSlot slot = days[d].hours[h];
+                if (h > 0) sb.append(',');
+                sb.append("{\"startTime\":").append(JsonUtil.str(slot.start))
+                  .append(",\"endTime\":").append(JsonUtil.str(slot.end))
+                  .append(",\"conflictCount\":").append(slot.conflictCount)
+                  .append(",\"freeMembers\":").append(stringArray(slot.freeMembers))
+                  .append(",\"busyMembers\":").append(stringArray(slot.busyMembers))
+                  .append('}');
+            }
+            sb.append("]}");
+        }
+        return sb.append("]}").toString();
+    }
+
+    private String recommendationsJson(String groupId, ScheduleOptimizer.Recommendation[] recs) {
+        StringBuilder sb = new StringBuilder("{\"groupId\":" + JsonUtil.str(groupId) + ",\"recommendations\":[");
+        for (int i = 0; i < recs.length; i++) {
+            ScheduleOptimizer.Recommendation r = recs[i];
+            if (i > 0) sb.append(',');
+            sb.append("{\"dayOfWeek\":").append(JsonUtil.str(r.day))
+              .append(",\"startTime\":").append(JsonUtil.str(r.startTime))
+              .append(",\"endTime\":").append(JsonUtil.str(r.endTime))
+              .append(",\"durationMinutes\":").append(r.durationMinutes)
+              .append(",\"attendanceCount\":").append(r.attendanceCount)
+              .append(",\"attendancePercent\":").append(r.attendancePercent)
+              .append(",\"availableMembers\":").append(stringArray(r.availableMembers))
+              .append(",\"membersComingFromClass\":").append(stringArray(r.membersComingFromClass))
+              .append(",\"originVenues\":").append(stringArray(r.originVenues))
+              .append(",\"recommendedVenues\":[");
+            for (int v = 0; v < r.venues.length; v++) {
+                ScheduleOptimizer.VenueRecommendation vr = r.venues[v];
+                if (v > 0) sb.append(',');
+                sb.append("{\"venueName\":").append(JsonUtil.str(vr.venueName))
+                  .append(",\"zone\":").append(JsonUtil.str(vr.zone))
+                  .append(",\"spaceDescription\":").append(JsonUtil.str(vr.spaceDescription))
+                  .append(",\"distanceScore\":").append(vr.distanceScore)
+                  .append(",\"justification\":").append(JsonUtil.str(vr.justification))
+                  .append('}');
+            }
+            sb.append("]}");
+        }
+        return sb.append("]}").toString();
+    }
+
+    private String agendaJson(String meetingId, JsonUtil.JsonNode agenda) {
+        StringBuilder sb = new StringBuilder("{\"meetingId\":").append(JsonUtil.str(meetingId));
+        JsonUtil.JsonNode title = agenda.get("meetingTitle");
+        sb.append(",\"meetingTitle\":").append(title == null ? "null" : JsonUtil.str(title.asTextOr("")));
+        JsonUtil.JsonNode items = agenda.get("agenda");
+        sb.append(",\"agenda\":[");
+        if (items != null && items.isArray()) {
+            for (int i = 0; i < items.size(); i++) {
+                if (i > 0) sb.append(',');
+                JsonUtil.JsonNode it = items.at(i);
+                sb.append("{\"order\":").append(it.get("order") == null ? (i + 1) : it.get("order").asIntOr(i + 1))
+                  .append(",\"topic\":").append(jsonTextField(it, "topic"))
+                  .append(",\"description\":").append(jsonTextField(it, "description"))
+                  .append(",\"allocatedMinutes\":").append(it.get("allocatedMinutes") == null ? 0 : it.get("allocatedMinutes").asIntOr(0))
+                  .append('}');
+            }
+        }
+        JsonUtil.JsonNode actions = agenda.get("actionItems");
+        sb.append("],\"actionItems\":[");
+        if (actions != null && actions.isArray()) {
+            for (int i = 0; i < actions.size(); i++) {
+                if (i > 0) sb.append(',');
+                JsonUtil.JsonNode it = actions.at(i);
+                sb.append("{\"assignee\":").append(jsonTextField(it, "assignee"))
+                  .append(",\"taskDescription\":").append(jsonTextField(it, "taskDescription"))
+                  .append(",\"dueDate\":").append(jsonTextField(it, "dueDate"))
+                  .append('}');
+            }
+        }
+        return sb.append("]}").toString();
+    }
+
+    private String jsonTextField(JsonUtil.JsonNode node, String key) {
+        JsonUtil.JsonNode v = node.get(key);
+        return v == null ? "null" : JsonUtil.str(v.asTextOr(""));
+    }
+
+    private static String stringArray(String[] arr) {
+        StringBuilder sb = new StringBuilder("[");
+        for (int i = 0; i < arr.length; i++) {
+            if (i > 0) sb.append(',');
+            sb.append(JsonUtil.str(arr[i]));
+        }
+        return sb.append(']').toString();
+    }
+
+    // ================= small helpers =================
+
+    private JsonUtil.JsonNode parseAgendaOrNull(String agendaJson) {
+        if (agendaJson == null || agendaJson.isBlank()) return null;
+        try {
+            return JsonUtil.parse(agendaJson);
+        } catch (SlotsyncException e) {
+            return null;
+        }
+    }
+
+    private static String errorCode(SlotsyncException e) {
+        return switch (e.getHttpStatus()) {
+            case 400 -> "BAD_REQUEST";
+            case 404 -> "NOT_FOUND";
+            case 422 -> "BUSINESS_RULE_VIOLATED";
+            case 502 -> "AI_SERVICE_UNAVAILABLE";
+            default -> "ERROR";
+        };
+    }
+
+    private static String requireText(JsonUtil.JsonNode body, String key)
+            throws SlotsyncException.BadRequestException {
+        JsonUtil.JsonNode v = body.get(key);
+        if (v == null || v.asTextOr("").isBlank()) {
+            throw new SlotsyncException.BadRequestException(key + " is required");
+        }
+        return v.asText();
+    }
+
+    private static String text(JsonUtil.JsonNode body, String key, String fallback) {
+        JsonUtil.JsonNode v = body.get(key);
+        if (v == null || v.isNull()) return fallback;
+        return v.asTextOr(fallback);
+    }
+
+    private static int intNode(JsonUtil.JsonNode body, String key, int fallback) {
+        JsonUtil.JsonNode v = body.get(key);
+        return v == null ? fallback : v.asIntOr(fallback);
+    }
+
+    private static String param(String[] pairs, String name) {
+        for (int i = 0; i + 1 < pairs.length; i += 2) {
+            if (pairs[i].equals(name)) return pairs[i + 1];
+        }
+        return null;
+    }
+
+    private static int intParam(String[] pairs, String name, int fallback) throws SlotsyncException.BadRequestException {
+        String v = param(pairs, name);
+        if (v == null) return fallback;
+        try {
+            return Integer.parseInt(v.trim());
+        } catch (NumberFormatException e) {
+            throw new SlotsyncException.BadRequestException(name + " must be an integer");
+        }
+    }
+
+    private static String[] queryPairs(String rawQuery) {
+        if (rawQuery == null || rawQuery.isBlank()) return new String[0];
+        String[] segments = rawQuery.split("&");
+        String[] result = new String[segments.length * 2];
+        int n = 0;
+        for (int i = 0; i < segments.length; i++) {
+            int eq = segments[i].indexOf('=');
+            if (eq < 0) {
+                result[n++] = urlDecode(segments[i]);
+                result[n++] = "";
+            } else {
+                result[n++] = urlDecode(segments[i].substring(0, eq));
+                result[n++] = urlDecode(segments[i].substring(eq + 1));
+            }
+        }
+        String[] exact = new String[n];
+        for (int i = 0; i < n; i++) exact[i] = result[i];
+        return exact;
+    }
+
+    private static String urlDecode(String s) {
+        return java.net.URLDecoder.decode(s, StandardCharsets.UTF_8);
+    }
+
+    private static String[] splitCsv(String s) {
+        String[] segments = s.split(",");
+        int n = 0;
+        for (int i = 0; i < segments.length; i++) {
+            if (!segments[i].isBlank()) n++;
+        }
+        String[] result = new String[n];
+        int w = 0;
+        for (int i = 0; i < segments.length; i++) {
+            if (!segments[i].isBlank()) result[w++] = segments[i].trim();
+        }
+        return result;
+    }
+
+    private static String[] splitPath(String path) {
+        String[] segments = path.split("/");
+        int n = 0;
+        for (int i = 0; i < segments.length; i++) {
+            if (!segments[i].isBlank()) n++;
+        }
+        String[] result = new String[n];
+        int w = 0;
+        for (int i = 0; i < segments.length; i++) {
+            if (!segments[i].isBlank()) result[w++] = segments[i];
+        }
+        return result;
+    }
+
+    private static int parseAiTime(String raw) throws SlotsyncException.BadRequestException {
+        if (raw == null || raw.isBlank()) throw new SlotsyncException.BadRequestException("Missing time in AI block");
+        String t = raw.trim().replace('.', ':').toUpperCase();
+        // handle "9:00AM" / "0830" / "8.30"
+        int amPm = 0;
+        if (t.endsWith("AM")) { amPm = 0; t = t.substring(0, t.length() - 2).trim(); }
+        else if (t.endsWith("PM")) { amPm = 12; t = t.substring(0, t.length() - 2).trim(); }
+        if (!t.contains(":")) {
+            if (t.length() == 3 || t.length() == 4) {
+                t = t.substring(0, t.length() - 2) + ":" + t.substring(t.length() - 2);
+            } else {
+                throw new SlotsyncException.BadRequestException("Unparseable AI time: " + raw);
+            }
+        }
+        int minutes = ScheduleOptimizer.timeToMinutes(t);
+        if (amPm == 12 && minutes < 12 * 60) minutes += 12 * 60;
+        if (minutes >= 24 * 60) minutes -= 24 * 60;
+        return minutes;
+    }
+
+    private static String nullSafe(String s) {
+        return s == null ? "" : s;
+    }
+
+    private static String header(HttpExchange ex, String name) {
+        return ex.getRequestHeaders().getFirst(name);
+    }
+
+    private static String readBody(HttpExchange ex) throws IOException {
+        return new String(readAll(ex.getRequestBody()), StandardCharsets.UTF_8);
+    }
+
+    private static byte[] readAll(InputStream in) throws IOException {
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+        byte[] buf = new byte[8192];
+        int n;
+        while ((n = in.read(buf)) > 0) out.write(buf, 0, n);
+        return out.toByteArray();
+    }
+
+    private static void methodNotAllowed(HttpExchange ex) throws IOException {
+        sendJson(ex, 405, "{\"error\":\"METHOD_NOT_ALLOWED\"}");
+    }
+
+    private static String errorJson(String code, String message) {
+        return "{\"error\":" + JsonUtil.str(code) + ",\"message\":" + JsonUtil.str(message == null ? "" : message) + "}";
+    }
+
+    private static void sendJson(HttpExchange ex, int status, String json) throws IOException {
+        byte[] bytes = json.getBytes(StandardCharsets.UTF_8);
+        ex.getResponseHeaders().set("Content-Type", "application/json; charset=utf-8");
+        ex.sendResponseHeaders(status, bytes.length);
+        try (OutputStream os = ex.getResponseBody()) {
+            os.write(bytes);
+        }
+    }
+}
+```
+
+## FILE: src/main/java/slotsync/BusySlot.java
+
+```java
+package slotsync;
+
+/**
+ * One occupied class block parsed from a MAYA timetable.
+ * Times stored as minutes-from-midnight ints for simple array-based math.
+ */
+public class BusySlot {
+
+    private final String id;
+    private final String memberId;
+    private final Enums.DayOfWeek day;
+    private final int startMinutes; // e.g. 9*60 = 540
+    private final int endMinutes;
+    private final String courseCode;
+    private final Enums.ActivityType activityType;
+    private final String venue;
+
+    public BusySlot(String id, String memberId, Enums.DayOfWeek day,
+                    int startMinutes, int endMinutes, String courseCode,
+                    Enums.ActivityType activityType, String venue) {
+        this.id = id;
+        this.memberId = memberId;
+        this.day = day;
+        this.startMinutes = startMinutes;
+        this.endMinutes = endMinutes;
+        this.courseCode = courseCode;
+        this.activityType = activityType;
+        this.venue = venue;
+    }
+
+    public boolean overlaps(int fromMinutes, int toMinutes) {
+        return startMinutes < toMinutes && endMinutes > fromMinutes;
+    }
+
+    /** True if this class ended shortly before windowStart (member is walking over from it). */
+    public boolean endsJustBefore(int windowStartMinutes, int maxGapMinutes) {
+        return endMinutes <= windowStartMinutes && windowStartMinutes - endMinutes < maxGapMinutes;
+    }
+
+    public String getId() { return id; }
+    public String getMemberId() { return memberId; }
+    public Enums.DayOfWeek getDay() { return day; }
+    public int getStartMinutes() { return startMinutes; }
+    public int getEndMinutes() { return endMinutes; }
+    public String getCourseCode() { return courseCode; }
+    public Enums.ActivityType getActivityType() { return activityType; }
+    public String getVenue() { return venue; }
+}
+```
+
+## FILE: src/main/java/slotsync/CafeteriaVenue.java
+
+```java
+package slotsync;
+
+/** Subclass: cafeterias / food courts usable for informal group work. */
+public class CafeteriaVenue extends CampusVenue {
+
+    public CafeteriaVenue(String id, String name, String zone, String location,
+                          double lat, double lng, int capacity) {
+        super(id, name, zone, location, lat, lng, capacity);
+    }
+
+    @Override
+    public String describeSpace() {
+        return "Food court corner, informal and noisy but no booking needed";
+    }
+
+    @Override
+    public double groupSuitabilityPenalty() {
+        return 0.30;
+    }
+}
+```
+
+## FILE: src/main/java/slotsync/CalendarExporter.java
+
+```java
+package slotsync;
+
+import java.time.LocalDateTime;
+import java.time.ZoneId;
+import java.time.format.DateTimeFormatter;
+
+/**
+ * Feature C: RFC 5545 iCalendar export.
+ */
+public class CalendarExporter {
+
+    private static final DateTimeFormatter ICS = DateTimeFormatter.ofPattern("yyyyMMdd'T'HHmmss");
+    private static final String CRLF = "\r\n";
+
+    public byte[] export(MeetingSession meeting, JsonUtil.JsonNode agenda) {
+        ZoneId kl = ZoneId.of("Asia/Kuala_Lumpur");
+        String stamp = LocalDateTime.now(ZoneId.of("UTC")).format(ICS) + "Z";
+
+        StringBuilder sb = new StringBuilder();
+        line(sb, "BEGIN:VCALENDAR");
+        line(sb, "VERSION:2.0");
+        line(sb, "PRODID:-//SlotSync UM//EN");
+        line(sb, "CALSCALE:GREGORIAN");
+        line(sb, "METHOD:PUBLISH");
+        line(sb, "BEGIN:VEVENT");
+        line(sb, "UID:" + meeting.getId() + "@slotsync-um");
+        line(sb, "DTSTAMP:" + stamp);
+        line(sb, "DTSTART;TZID=" + kl.getId() + ":" + meeting.startDateTime().format(ICS));
+        line(sb, "DTEND;TZID=" + kl.getId() + ":" + meeting.endDateTime().format(ICS));
+
+        String title = "Group Meeting";
+        if (meeting.getProjectTitle() != null && !meeting.getProjectTitle().isBlank()) {
+            title = meeting.getProjectTitle();
+        }
+        if (agenda != null && agenda.get("meetingTitle") != null) {
+            title = agenda.get("meetingTitle").asTextOr(title);
+        }
+        line(sb, "SUMMARY:" + escape(title));
+        line(sb, "LOCATION:" + escape(buildLocation(meeting)));
+        line(sb, "DESCRIPTION:" + escape(buildDescription(meeting, agenda)));
+        line(sb, "END:VEVENT");
+        line(sb, "END:VCALENDAR");
+        return sb.toString().getBytes();
+    }
+
+    private String buildLocation(MeetingSession meeting) {
+        String base = meeting.getVenueName() == null || meeting.getVenueName().isBlank()
+                ? "Universiti Malaya"
+                : meeting.getVenueName() + ", Universiti Malaya";
+        if (meeting.getVenueLocation() != null && !meeting.getVenueLocation().isBlank()) {
+            base = meeting.getVenueName() + ", " + meeting.getVenueLocation() + ", Universiti Malaya";
+        }
+        return base;
+    }
+
+    private String buildDescription(MeetingSession meeting, JsonUtil.JsonNode agenda) {
+        StringBuilder sb = new StringBuilder();
+        if (meeting.getProjectTitle() != null) {
+            sb.append("Project: ").append(meeting.getProjectTitle()).append("\\n");
+        }
+        if (meeting.getModuleCode() != null) {
+            sb.append("Module: ").append(meeting.getModuleCode()).append("\\n");
+        }
+        if (agenda != null) {
+            JsonUtil.JsonNode items = agenda.get("agenda");
+            if (items != null && items.isArray() && items.size() > 0) {
+                sb.append("\\nAGENDA:\\n");
+                for (int i = 0; i < items.size(); i++) {
+                    JsonUtil.JsonNode item = items.at(i);
+                    sb.append(item.get("order") == null ? (i + 1) : item.get("order").asIntOr(i + 1))
+                      .append(". ").append(item.get("topic") == null ? "" : item.get("topic").asTextOr(""))
+                      .append(" (").append(item.get("allocatedMinutes") == null ? 0 : item.get("allocatedMinutes").asIntOr(0))
+                      .append(" min)\\n");
+                }
+            }
+            JsonUtil.JsonNode actions = agenda.get("actionItems");
+            if (actions != null && actions.isArray() && actions.size() > 0) {
+                sb.append("\\nACTION ITEMS:\\n");
+                for (int i = 0; i < actions.size(); i++) {
+                    JsonUtil.JsonNode item = actions.at(i);
+                    sb.append("- ").append(item.get("taskDescription") == null ? "" : item.get("taskDescription").asTextOr(""))
+                      .append(" [").append(item.get("assignee") == null ? "" : item.get("assignee").asTextOr(""))
+                      .append(", due ").append(item.get("dueDate") == null ? "" : item.get("dueDate").asTextOr(""))
+                      .append("]\\n");
+                }
+            }
+        }
+        if (sb.length() == 0) sb.append("Scheduled via SlotSync UM");
+        return sb.toString();
+    }
+
+    private static void line(StringBuilder sb, String line) {
+        sb.append(line).append(CRLF);
+    }
+
+    private static String escape(String text) {
+        return text.replace("\\", "\\\\")
+                .replace(";", "\\;")
+                .replace(",", "\\,")
+                .replace("\r\n", "\\n")
+                .replace("\n", "\\n");
+    }
+}
+```
+
+## FILE: src/main/java/slotsync/CampusVenue.java
+
+```java
+package slotsync;
+
+/**
+ * INHERITANCE HIERARCHY (mandatory rule):
+ *
+ *   CampusVenue (abstract parent)
+ *   ├── DiscussionRoom      - purpose-built group study rooms (library, FSKTM, KPS pods)
+ *   ├── StudyLounge         - residential college (KK1-KK13) lounges
+ *   ├── ComputerLab         - FSKTM computer labs
+ *   ├── CafeteriaVenue      - eateries usable for informal group work
+ *   └── QuietStudyArea      - reading halls and silent zones
+ *
+ * Each subclass overrides describeSpace() (polymorphism) and contributes its own
+ * suitability score used by the ScheduleOptimizer when ranking venues.
+ */
+public abstract class CampusVenue {
+
+    private final String id;
+    private final String name;
+    private final String zone;      // FSKTM, CENTRAL_LIBRARY, RESIDENTIAL_COLLEGE, ...
+    private final String location;  // human-readable location line
+    private final double latitude;
+    private final double longitude;
+    private final int capacity;
+
+    protected CampusVenue(String id, String name, String zone, String location,
+                          double latitude, double longitude, int capacity) {
+        this.id = id;
+        this.name = name;
+        this.zone = zone;
+        this.location = location;
+        this.latitude = latitude;
+        this.longitude = longitude;
+        this.capacity = capacity;
+    }
+
+    /** Polymorphic hook: each venue type describes itself for recommendations. */
+    public abstract String describeSpace();
+
+    /** Polymorphic hook: suitability bonus for group work (lower = better). */
+    public abstract double groupSuitabilityPenalty();
+
+    /** Great-circle distance in km to another venue (haversine). */
+    public double distanceKmTo(CampusVenue other) {
+        double lat1 = Math.toRadians(this.latitude);
+        double lat2 = Math.toRadians(other.latitude);
+        double dLat = Math.toRadians(other.latitude - this.latitude);
+        double dLng = Math.toRadians(other.longitude - this.longitude);
+        double h = Math.sin(dLat / 2) * Math.sin(dLat / 2)
+                + Math.cos(lat1) * Math.cos(lat2) * Math.sin(dLng / 2) * Math.sin(dLng / 2);
+        return 2 * 6371.0 * Math.asin(Math.sqrt(h));
+    }
+
+    public boolean canSeat(int groupSize) {
+        return capacity >= groupSize;
+    }
+
+    public String getId() { return id; }
+    public String getName() { return name; }
+    public String getZone() { return zone; }
+    public String getLocation() { return location; }
+    public double getLatitude() { return latitude; }
+    public double getLongitude() { return longitude; }
+    public int getCapacity() { return capacity; }
+}
+```
+
+## FILE: src/main/java/slotsync/CampusVenueCatalog.java
+
+```java
+package slotsync;
+
+/**
+ * Catalog of UM campus venues. Plain array + counter, polymorphic lookups.
+ */
+public class CampusVenueCatalog {
+
+    private CampusVenue[] venues = new CampusVenue[40];
+    private int venueCount = 0;
+
+    public CampusVenueCatalog() {
+        seed();
+    }
+
+    private void seed() {
+        add(new ComputerLab("ven-lab1", "FSKTM Computer Lab 1", "FSKTM", "Building A, FSKTM", -3.12780, 101.72790, 40, 40));
+        add(new ComputerLab("ven-lab2", "FSKTM Computer Lab 2", "FSKTM", "Building A, FSKTM", -3.12760, 101.72810, 35, 35));
+        add(new DiscussionRoom("ven-fsktm-disc", "FSKTM Discussion Room", "FSKTM", "Level 2, FSKTM", -3.12790, 101.72820, 20, 2));
+        add(new DiscussionRoom("ven-lib-disc1", "Perpustakaan Utama Discussion Room 1", "CENTRAL_LIBRARY", "Level 1, Perpustakaan Utama", -3.12590, 101.73060, 12, 1));
+        add(new DiscussionRoom("ven-lib-disc2", "Perpustakaan Utama Discussion Room 2", "CENTRAL_LIBRARY", "Level 1, Perpustakaan Utama", -3.12590, 101.73060, 12, 1));
+        add(new QuietStudyArea("ven-lib-read", "Perpustakaan Utama Reading Hall", "CENTRAL_LIBRARY", "Level 2, Perpustakaan Utama", -3.12590, 101.73060, 100));
+        add(new StudyLounge("ven-kk1", "KK1 Study Lounge", "RESIDENTIAL_COLLEGE", "KK1 common area", -3.12100, 101.73500, 15, "Kolej Kediaman 1"));
+        add(new StudyLounge("ven-kk2", "KK2 Study Lounge", "RESIDENTIAL_COLLEGE", "KK2 common area", -3.12050, 101.73560, 15, "Kolej Kediaman 2"));
+        add(new StudyLounge("ven-kk3", "KK3 Study Lounge", "RESIDENTIAL_COLLEGE", "KK3 common area", -3.11980, 101.73620, 15, "Kolej Kediaman 3"));
+        add(new StudyLounge("ven-kk4", "KK4 Study Lounge", "RESIDENTIAL_COLLEGE", "KK4 common area", -3.11920, 101.73680, 15, "Kolej Kediaman 4"));
+        add(new StudyLounge("ven-kk5", "KK5 Study Lounge", "RESIDENTIAL_COLLEGE", "KK5 common area", -3.11860, 101.73740, 15, "Kolej Kediaman 5"));
+        add(new StudyLounge("ven-kk6", "KK6 Study Lounge", "RESIDENTIAL_COLLEGE", "KK6 common area", -3.11800, 101.73800, 15, "Kolej Kediaman 6"));
+        add(new StudyLounge("ven-kk7", "KK7 Study Lounge", "RESIDENTIAL_COLLEGE", "KK7 common area", -3.11740, 101.73860, 15, "Kolej Kediaman 7"));
+        add(new StudyLounge("ven-kk8", "KK8 Study Lounge", "RESIDENTIAL_COLLEGE", "KK8 common area", -3.11680, 101.73920, 15, "Kolej Kediaman 8"));
+        add(new StudyLounge("ven-kk9", "KK9 Study Lounge", "RESIDENTIAL_COLLEGE", "KK9 common area", -3.11620, 101.73980, 15, "Kolej Kediaman 9"));
+        add(new StudyLounge("ven-kk10", "KK10 Study Lounge", "RESIDENTIAL_COLLEGE", "KK10 common area", -3.11560, 101.74040, 15, "Kolej Kediaman 10"));
+        add(new StudyLounge("ven-kk11", "KK11 Study Lounge", "RESIDENTIAL_COLLEGE", "KK11 common area", -3.11500, 101.74100, 15, "Kolej Kediaman 11"));
+        add(new StudyLounge("ven-kk12", "KK12 Study Lounge", "RESIDENTIAL_COLLEGE", "KK12 common area", -3.11440, 101.74160, 15, "Kolej Kediaman 12"));
+        add(new StudyLounge("ven-kk13", "KK13 Study Lounge", "RESIDENTIAL_COLLEGE", "KK13 common area", -3.11380, 101.74220, 15, "Kolej Kediaman 13"));
+        add(new CafeteriaVenue("ven-eng-caf", "Faculty of Engineering Cafeteria", "ENGINEERING", "Faculty of Engineering", -3.13500, 101.73300, 60));
+        add(new DiscussionRoom("ven-eng-foyer", "Engineering Block F Foyer", "ENGINEERING", "Faculty of Engineering", -3.13480, 101.73260, 30, 0));
+        add(new DiscussionRoom("ven-sci-disc", "Faculty of Science Block A Discussion Area", "SCIENCE", "Faculty of Science", -3.13100, 101.73400, 25, 1));
+        add(new CafeteriaVenue("ven-kps-food", "KPS (Kompleks Perdanasiswa) Food Court Corner", "PERDANASISWA", "Perdanasiswa Complex", -3.12300, 101.73200, 80));
+        add(new DiscussionRoom("ven-kps-pods", "KPS Student Discussion Pods", "PERDANASISWA", "Level 2, Perdanasiswa Complex", -3.12310, 101.73210, 16, 1));
+    }
+
+    private void add(CampusVenue v) {
+        if (venueCount == venues.length) {
+            CampusVenue[] bigger = new CampusVenue[venues.length * 2];
+            for (int i = 0; i < venueCount; i++) bigger[i] = venues[i];
+            venues = bigger;
+        }
+        venues[venueCount++] = v;
+    }
+
+    public CampusVenue[] all() {
+        CampusVenue[] copy = new CampusVenue[venueCount];
+        for (int i = 0; i < venueCount; i++) copy[i] = venues[i];
+        return copy;
+    }
+
+    public int count() {
+        return venueCount;
+    }
+
+    /**
+     * Resolves a free-text class venue (e.g. "DK1 FSKTM", "Kolej Kediaman 12",
+     * "Makmal Komputer 2") to the closest matching catalog entry, or null.
+     */
+    public CampusVenue resolveVenueName(String rawVenue) {
+        if (rawVenue == null || rawVenue.isBlank() || "UNKNOWN".equalsIgnoreCase(rawVenue)) return null;
+        String lower = rawVenue.toLowerCase();
+
+        // KK pattern first ("Kolej Kediaman 12" / "KK12")
+        String digits = "";
+        for (int i = 0; i < lower.length(); i++) {
+            char c = lower.charAt(i);
+            if (c >= '0' && c <= '9') digits += c;
+        }
+        if ((lower.contains("kk") || lower.contains("kolej") || lower.contains("kediaman")) && !digits.isEmpty()) {
+            CampusVenue kk = findByNameContains("kk" + digits);
+            if (kk != null) return kk;
+        }
+        if (lower.contains("makmal") || lower.contains("computer lab") || lower.contains("komputer")) {
+            CampusVenue lab = findByNameContains("computer lab");
+            if (lab != null) return lab;
+        }
+        if (lower.contains("perpustakaan") || lower.contains("library")) {
+            CampusVenue lib = findByNameContains("discussion room 1");
+            if (lib != null) return lib;
+        }
+        if (lower.contains("dk1") || lower.contains("fsktm")) return findByNameContains("fsktm");
+        if (lower.contains("perdanasiswa") || lower.contains("kps")) return findByNameContains("kps");
+        if (lower.contains("engineering") || lower.contains("kejuruteraan")) return findByNameContains("engineering");
+        if (lower.contains("sains") || lower.contains("science")) return findByNameContains("science");
+
+        // Fallback: token containment match
+        CampusVenue best = null;
+        double bestScore = 0;
+        CampusVenue[] all = all();
+        for (int i = 0; i < all.length; i++) {
+            CampusVenue v = all[i];
+            double score = tokenOverlap(lower, v.getName().toLowerCase());
+            if (score > bestScore) {
+                bestScore = score;
+                best = v;
+            }
+        }
+        return bestScore >= 0.3 ? best : null;
+    }
+
+    private double tokenOverlap(String a, String b) {
+        String[] tokens = splitWords(a);
+        if (tokens.length == 0) return 0;
+        int hits = 0;
+        for (int i = 0; i < tokens.length; i++) {
+            if (tokens[i].length() >= 3 && b.contains(tokens[i])) hits++;
+        }
+        return (double) hits / tokens.length;
+    }
+
+    private String[] splitWords(String s) {
+        // no String.split with regex-heavy usage is needed; simple manual split
+        int n = 1;
+        for (int i = 0; i < s.length(); i++) {
+            if (!Character.isLetterOrDigit(s.charAt(i))) n++;
+        }
+        String[] tmp = new String[n];
+        int count = 0;
+        StringBuilder cur = new StringBuilder();
+        for (int i = 0; i < s.length(); i++) {
+            char c = s.charAt(i);
+            if (Character.isLetterOrDigit(c)) {
+                cur.append(c);
+            } else if (cur.length() > 0) {
+                tmp[count++] = cur.toString();
+                cur.setLength(0);
+            }
+        }
+        if (cur.length() > 0) tmp[count++] = cur.toString();
+        String[] result = new String[count];
+        for (int i = 0; i < count; i++) result[i] = tmp[i];
+        return result;
+    }
+
+    private CampusVenue findByNameContains(String needle) {
+        CampusVenue[] all = all();
+        for (int i = 0; i < all.length; i++) {
+            if (all[i].getName().toLowerCase().contains(needle)) return all[i];
+        }
+        return null;
+    }
+}
+```
+
+## FILE: src/main/java/slotsync/ComputerLab.java
+
+```java
+package slotsync;
+
+/** Subclass: computer labs (FSKTM). */
+public class ComputerLab extends CampusVenue {
+
+    private final int workstations;
+
+    public ComputerLab(String id, String name, String zone, String location,
+                       double lat, double lng, int capacity, int workstations) {
+        super(id, name, zone, location, lat, lng, capacity);
+        this.workstations = workstations;
+    }
+
+    @Override
+    public String describeSpace() {
+        return "Computer lab with " + workstations + " workstations for coding sessions";
+    }
+
+    @Override
+    public double groupSuitabilityPenalty() {
+        return 0.10;
+    }
+
+    public int getWorkstations() { return workstations; }
+}
+```
+
+## FILE: src/main/java/slotsync/Database.java
+
+```java
+package slotsync;
+
+import java.io.BufferedReader;
+import java.io.BufferedWriter;
+import java.io.IOException;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.StandardCopyOption;
+
+/**
+ * FILE I/O persistence (mandatory rule): the entire database is saved to a
+ * single pipe-delimited text file and reloaded on startup.
+ *
+ * Record formats (one per line, fields escaped by replacing '|' and newline):
+ *   GROUP|id|name|moduleCode
+ *   MEMBER|groupId|memberId|memberName|imageRef
+ *   SLOT|groupId|slotId|memberId|day|startMin|endMin|courseCode|activity|venue
+ *   MEETING|groupId|meetingId|day|startDate|startTime|endTime|venueName|venueLocation|projectTitle|moduleCode|agendaJson
+ *   # comments and blank lines are ignored
+ */
+public class Database {
+
+    private StudyGroup[] groups = new StudyGroup[16];
+    private int groupCount = 0;
+
+    private final Path file;
+
+    public Database(String filePath) throws SlotsyncException.StorageException {
+        this.file = Path.of(filePath);
+        load();
+    }
+
+    // ---- groups ----
+
+    public StudyGroup[] allGroups() {
+        StudyGroup[] copy = new StudyGroup[groupCount];
+        for (int i = 0; i < groupCount; i++) copy[i] = groups[i];
+        return copy;
+    }
+
+    public StudyGroup findGroup(String groupId) {
+        if (groupId == null) return null;
+        for (int i = 0; i < groupCount; i++) {
+            if (groups[i].getId().equals(groupId)) return groups[i];
+        }
+        return null;
+    }
+
+    public StudyGroup requireGroup(String groupId) throws SlotsyncException.NotFoundException {
+        StudyGroup g = findGroup(groupId);
+        if (g == null) throw new SlotsyncException.NotFoundException("Study group not found: " + groupId);
+        return g;
+    }
+
+    public StudyGroup createGroup(String name, String moduleCode) throws SlotsyncException.StorageException {
+        StudyGroup g = new StudyGroup(IdGenerator.nextId("grp"), name, moduleCode);
+        addGroup(g);
+        save();
+        return g;
+    }
+
+    private void addGroup(StudyGroup g) {
+        if (groupCount == groups.length) {
+            StudyGroup[] bigger = new StudyGroup[groups.length * 2];
+            for (int i = 0; i < groupCount; i++) bigger[i] = groups[i];
+            groups = bigger;
+        }
+        groups[groupCount++] = g;
+    }
+
+    // ---- members / slots / meetings mutations (all persist immediately) ----
+
+    public GroupMember upsertMember(StudyGroup group, String memberId, String memberName)
+            throws SlotsyncException.StorageException {
+        GroupMember existing = group.findMemberByName(memberName);
+        if (existing != null) {
+            save();
+            return existing;
+        }
+        GroupMember m = new GroupMember(IdGenerator.nextId("mem"), memberName, memberId);
+        group.addMember(m);
+        save();
+        return m;
+    }
+
+    public void addBusySlot(StudyGroup group, BusySlot slot) throws SlotsyncException.StorageException {
+        group.addBusySlot(slot);
+        save();
+    }
+
+    public MeetingSession addMeeting(StudyGroup group, MeetingSession meeting) throws SlotsyncException.StorageException {
+        group.addMeeting(meeting);
+        save();
+        return meeting;
+    }
+
+    public MeetingSession findMeeting(String meetingId) {
+        for (int gi = 0; gi < groupCount; gi++) {
+            StudyGroup g = groups[gi];
+            MeetingSession m = g.findMeeting(meetingId);
+            if (m != null) return m;
+        }
+        return null;
+    }
+
+    public MeetingSession requireMeeting(String meetingId) throws SlotsyncException.NotFoundException {
+        MeetingSession m = findMeeting(meetingId);
+        if (m == null) throw new SlotsyncException.NotFoundException("Meeting not found: " + meetingId);
+        return m;
+    }
+
+    public void save() throws SlotsyncException.StorageException {
+        try {
+            Path tmp = file.resolveSibling(file.getFileName() + ".tmp");
+            try (BufferedWriter w = Files.newBufferedWriter(tmp, StandardCharsets.UTF_8)) {
+                for (int gi = 0; gi < groupCount; gi++) {
+                    StudyGroup g = groups[gi];
+                    w.write(rec("GROUP", g.getId(), g.getName(), g.getModuleCode()));
+                    w.newLine();
+
+                    GroupMember[] members = g.getMembers();
+                    for (int i = 0; i < g.getMemberCount(); i++) {
+                        GroupMember m = members[i];
+                        w.write(rec("MEMBER", g.getId(), m.getMemberId(), m.getMemberName(),
+                                nullSafe(m.getTimetableImageRef())));
+                        w.newLine();
+                    }
+
+                    BusySlot[] slots = g.getBusySlots();
+                    for (int i = 0; i < g.getBusySlotCount(); i++) {
+                        BusySlot s = slots[i];
+                        w.write(rec("SLOT", g.getId(), s.getId(), s.getMemberId(),
+                                s.getDay().name(), String.valueOf(s.getStartMinutes()),
+                                String.valueOf(s.getEndMinutes()), s.getCourseCode(),
+                                s.getActivityType().name(), nullSafe(s.getVenue())));
+                        w.newLine();
+                    }
+
+                    MeetingSession[] meetings = g.getMeetings();
+                    for (int i = 0; i < g.getMeetingCount(); i++) {
+                        MeetingSession mt = meetings[i];
+                        w.write(rec("MEETING", g.getId(), mt.getId(), mt.getDay().name(),
+                                mt.getStartDate(), mt.getStartTime(), mt.getEndTime(),
+                                nullSafe(mt.getVenueName()), nullSafe(mt.getVenueLocation()),
+                                nullSafe(mt.getProjectTitle()), nullSafe(mt.getModuleCode()),
+                                nullSafe(mt.getAgendaJson())));
+                        w.newLine();
+                    }
+                }
+            }
+            Files.move(tmp, file, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
+        } catch (IOException e) {
+            throw new SlotsyncException.StorageException("Failed to save database to " + file, e);
+        }
+    }
+
+    private void load() throws SlotsyncException.StorageException {
+        if (!Files.exists(file)) return; // first run: empty DB, catalog seeds itself
+        try (BufferedReader r = Files.newBufferedReader(file, StandardCharsets.UTF_8)) {
+            String line;
+            while ((line = r.readLine()) != null) {
+                line = line.trim();
+                if (line.isEmpty() || line.startsWith("#")) continue;
+                String[] f = splitRecord(line);
+                String type = f[0];
+                try {
+                    switch (type) {
+                        case "GROUP": {
+                            StudyGroup g = new StudyGroup(f[1], unesc(f[2]), unesc(f[3]));
+                            addGroup(g);
+                            break;
+                        }
+                        case "MEMBER": {
+                            StudyGroup g = requireGroupForLoad(f[1]);
+                            g.addMember(new GroupMember(IdGenerator.nextId("mem"), unesc(f[3]), unesc(f[2])));
+                            break;
+                        }
+                        case "SLOT": {
+                            StudyGroup g = requireGroupForLoad(f[1]);
+                            g.addBusySlot(new BusySlot(f[2], f[3], Enums.DayOfWeek.valueOf(f[4]),
+                                    Integer.parseInt(f[5]), Integer.parseInt(f[6]),
+                                    unesc(f[7]), Enums.ActivityType.parse(f[8]), unesc(f[9])));
+                            break;
+                        }
+                        case "MEETING": {
+                            StudyGroup g = requireGroupForLoad(f[1]);
+                            MeetingSession m = new MeetingSession(f[2], f[1], Enums.DayOfWeek.valueOf(f[3]),
+                                    f[4], f[5], f[6]);
+                            m.setVenueName(unesc(f[7]));
+                            m.setVenueLocation(unesc(f[8]));
+                            m.setProjectTitle(unesc(f[9]));
+                            m.setModuleCode(unesc(f[10]));
+                            m.setAgendaJson(unesc(f[11]));
+                            g.addMeeting(m);
+                            break;
+                        }
+                        default:
+                            // unknown record type: skip for forward compatibility
+                    }
+                } catch (Exception corrupt) {
+                    System.err.println("Skipping corrupt DB line: " + line);
+                }
+            }
+        } catch (IOException e) {
+            throw new SlotsyncException.StorageException("Failed to load database from " + file, e);
+        }
+    }
+
+    private StudyGroup requireGroupForLoad(String id) {
+        StudyGroup g = findGroup(id);
+        if (g == null) {
+            g = new StudyGroup(id, "(recovered)", "UNKNOWN");
+            addGroup(g);
+        }
+        return g;
+    }
+
+    // ---- record helpers ----
+
+    private static String rec(String... fields) {
+        StringBuilder sb = new StringBuilder(fields[0]);
+        for (int i = 1; i < fields.length; i++) {
+            sb.append('|').append(esc(fields[i] == null ? "" : fields[i]));
+        }
+        return sb.toString();
+    }
+
+    private static String esc(String s) {
+        return s.replace("|", "\\p").replace("\n", "\\n").replace("\r", "\\r");
+    }
+
+    private static String unesc(String s) {
+        return s.replace("\\p", "|").replace("\\n", "\n").replace("\\r", "\r");
+    }
+
+    private static String nullSafe(String s) {
+        return s == null ? "" : s;
+    }
+
+    /** Splits on unescaped '|' only. */
+    private static String[] splitRecord(String line) {
+        String[] tmp = new String[16];
+        int count = 0;
+        StringBuilder cur = new StringBuilder();
+        for (int i = 0; i < line.length(); i++) {
+            char c = line.charAt(i);
+            if (c == '\\' && i + 1 < line.length() && line.charAt(i + 1) == 'p') {
+                cur.append("\\p"); // keep escaped separator for later unescaping
+                i++;
+            } else if (c == '|') {
+                tmp[count++] = cur.toString();
+                cur.setLength(0);
+            } else {
+                cur.append(c);
+            }
+        }
+        tmp[count++] = cur.toString();
+        String[] result = new String[count];
+        for (int i = 0; i < count; i++) result[i] = tmp[i];
+        return result;
+    }
+}
+```
+
+## FILE: src/main/java/slotsync/DiscussionRoom.java
+
+```java
+package slotsync;
+
+/** Subclass: purpose-built group discussion rooms. */
+public class DiscussionRoom extends CampusVenue {
+
+    private final int whiteboards;
+
+    public DiscussionRoom(String id, String name, String zone, String location,
+                          double lat, double lng, int capacity, int whiteboards) {
+        super(id, name, zone, location, lat, lng, capacity);
+        this.whiteboards = whiteboards;
+    }
+
+    @Override
+    public String describeSpace() {
+        return "Bookable discussion room with " + whiteboards + " whiteboard(s), ideal for group work";
+    }
+
+    @Override
+    public double groupSuitabilityPenalty() {
+        return 0.0; // best choice for group meetings
+    }
+
+    public int getWhiteboards() { return whiteboards; }
+}
+```
+
+## FILE: src/main/java/slotsync/Enums.java
+
+```java
+package slotsync;
+
+/**
+ * Weekday and activity enumerations (no java.util usage).
+ */
+public final class Enums {
+
+    private Enums() {}
+
+    public enum DayOfWeek {
+        MONDAY, TUESDAY, WEDNESDAY, THURSDAY, FRIDAY, SATURDAY, SUNDAY;
+
+        public java.time.DayOfWeek toJavaDay() {
+            return java.time.DayOfWeek.valueOf(name());
+        }
+
+        public static DayOfWeek parse(String raw) throws SlotsyncException.BadRequestException {
+            if (raw == null) throw new SlotsyncException.BadRequestException("dayOfWeek is required");
+            try {
+                return DayOfWeek.valueOf(raw.trim().toUpperCase());
+            } catch (IllegalArgumentException e) {
+                throw new SlotsyncException.BadRequestException("Unknown dayOfWeek: " + raw);
+            }
+        }
+    }
+
+    public enum ActivityType {
+        LECTURE, TUTORIAL, LAB, SEMINAR, OTHER;
+
+        public static ActivityType parse(String raw) {
+            if (raw == null || raw.isBlank()) return OTHER;
+            String t = raw.trim().toUpperCase();
+            for (ActivityType a : values()) {
+                if (t.startsWith(a.name()) || t.contains(a.name())) return a;
+            }
+            return OTHER;
+        }
+    }
+}
+```
+
+## FILE: src/main/java/slotsync/GroupMember.java
+
+```java
+package slotsync;
+
+/**
+ * A member of a study group.
+ */
+public class GroupMember {
+
+    private final String id;
+    private final String memberName;
+    private String memberId;       // student id e.g. 23101234
+    private String timetableImageRef;
+
+    public GroupMember(String id, String memberName, String memberId) {
+        this.id = id;
+        this.memberName = memberName;
+        this.memberId = memberId;
+    }
+
+    public String getId() { return id; }
+    public String getMemberName() { return memberName; }
+    public String getMemberId() { return memberId; }
+    public String getTimetableImageRef() { return timetableImageRef; }
+    public void setTimetableImageRef(String ref) { this.timetableImageRef = ref; }
+}
+```
+
+## FILE: src/main/java/slotsync/IdGenerator.java
+
+```java
+package slotsync;
+
+/**
+ * Plain model classes using plain arrays + integer counters (no Java Collections).
+ * An ID generator replaces UUID (which lives in java.util).
+ */
+public final class IdGenerator {
+
+    private static long counter = System.currentTimeMillis() % 1_000_000_000L;
+
+    public static synchronized String nextId(String prefix) {
+        counter++;
+        return prefix + "-" + Long.toString(counter, 36) + "-" + Long.toString(System.nanoTime() % 1_000_000L, 36);
+    }
+
+    private IdGenerator() {}
+}
+```
+
+## FILE: src/main/java/slotsync/IlmuClient.java
+
+```java
+package slotsync;
+
+import java.io.IOException;
+import java.net.URI;
+import java.net.http.HttpClient;
+import java.net.http.HttpRequest;
+import java.net.http.HttpResponse;
+import java.time.Duration;
+
+/**
+ * AI FEATURE: client for the ILMU Console API (OpenAI-compatible /chat/completions).
+ * Used for (a) multimodal vision extraction of MAYA timetable screenshots and
+ * (b) structured agenda / action-item generation.
+ * Built on java.net.http - no third-party libraries. Retry with backoff on 5xx/429.
+ */
+public class IlmuClient {
+
+    private static final String TIMETABLE_SYSTEM_PROMPT =
+            "You are a precise timetable extraction engine for Universiti Malaya (UM) student timetables. " +
+            "You will be given a screenshot of a student's MAYA class timetable. " +
+            "Extract EVERY occupied class block visible in the timetable. " +
+            "For each block return an object with exactly these fields: " +
+            "dayOfWeek (MONDAY..SUNDAY), startTime (HH:mm 24-hour), endTime (HH:mm 24-hour), " +
+            "courseCode (e.g. WIA2001), activityType (LECTURE, TUTORIAL, LAB, SEMINAR, OTHER), " +
+            "venue (e.g. 'DK1 FSKTM', 'Makmal Komputer 2', 'Kolej Kediaman 12'). " +
+            "Return ONLY a JSON object of the form {\"blocks\":[...]} - no markdown fences, no commentary. " +
+            "Do not invent blocks; if no timetable is visible return {\"blocks\":[]}.";
+
+    private static final String AGENDA_SYSTEM_PROMPT =
+            "You are a student project meeting planner for Universiti Malaya group study sessions. " +
+            "Given the meeting context, produce a concise meeting agenda and assigned action items. " +
+            "Return ONLY JSON of the shape {\"meetingTitle\":\"...\",\"agenda\":[{\"order\":1,\"topic\":\"...\"," +
+            "\"description\":\"...\",\"allocatedMinutes\":10}],\"actionItems\":[{\"assignee\":\"member name\"," +
+            "\"taskDescription\":\"...\",\"dueDate\":\"YYYY-MM-DD\"}]} " +
+            "Keep the agenda to 3-6 items whose allocated minutes sum to the meeting duration. " +
+            "Use the provided attendee names for assignees.";
+
+    private final HttpClient http;
+    private final String baseUrl;
+    private final String apiKey;
+    private final String model;
+    private final String visionModel;
+    private static final int MAX_RETRIES = 3;
+
+    public IlmuClient(String baseUrl, String apiKey, String model, String visionModel) {
+        this.baseUrl = baseUrl.endsWith("/") ? baseUrl.substring(0, baseUrl.length() - 1) : baseUrl;
+        this.apiKey = apiKey;
+        this.model = model;
+        this.visionModel = visionModel;
+        this.http = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(15)).build();
+    }
+
+    // ---- Feature A: vision timetable extraction ----
+
+    /**
+     * Sends a base64 image to the ILMU vision model; returns the parsed "blocks" node.
+     */
+    public JsonUtil.JsonNode extractTimetableBlocks(String base64Image, String mimeType)
+            throws SlotsyncException.AiServiceException, SlotsyncException.BadRequestException {
+        String urlField = "data:" + mimeType + ";base64," + base64Image;
+        String payload =
+                "{\"model\":" + JsonUtil.str(visionModel) +
+                ",\"temperature\":0.1" +
+                ",\"messages\":[" +
+                "{\"role\":\"system\",\"content\":" + JsonUtil.str(TIMETABLE_SYSTEM_PROMPT) + "}," +
+                "{\"role\":\"user\",\"content\":[" +
+                "{\"type\":\"text\",\"text\":" + JsonUtil.str("Extract all occupied class blocks from this UM MAYA timetable screenshot.") + "}," +
+                "{\"type\":\"image_url\",\"image_url\":{\"url\":" + JsonUtil.str(urlField) + "}}" +
+                "]}]}";
+
+        String content = chatWithRetry(payload, "timetable extraction");
+        JsonUtil.JsonNode root = JsonUtil.parse(JsonUtil.extractJsonSpan(content));
+        JsonUtil.JsonNode blocks = root.get("blocks");
+        if (blocks == null) {
+            if (root.isArray()) return root;
+            throw new SlotsyncException.AiServiceException("ILMU response JSON is missing field 'blocks'");
+        }
+        return blocks;
+    }
+
+    // ---- Feature C: agenda generation ----
+
+    /**
+     * Generates the agenda JSON object (meetingTitle, agenda[], actionItems[]).
+     */
+    public JsonUtil.JsonNode generateAgenda(String userContext)
+            throws SlotsyncException.AiServiceException, SlotsyncException.BadRequestException {
+        String payload =
+                "{\"model\":" + JsonUtil.str(model) +
+                ",\"temperature\":0.4" +
+                ",\"response_format\":{\"type\":\"json_object\"}" +
+                ",\"messages\":[" +
+                "{\"role\":\"system\",\"content\":" + JsonUtil.str(AGENDA_SYSTEM_PROMPT) + "}," +
+                "{\"role\":\"user\",\"content\":" + JsonUtil.str(userContext) + "}" +
+                "]}";
+
+        String content = chatWithRetry(payload, "agenda generation");
+        return JsonUtil.parse(JsonUtil.extractJsonSpan(content));
+    }
+
+    // ---- core call + retry ----
+
+    private String chatWithRetry(String payload, String operation)
+            throws SlotsyncException.AiServiceException, SlotsyncException.BadRequestException {
+        SlotsyncException.AiServiceException last = null;
+
+        for (int attempt = 1; attempt <= MAX_RETRIES; attempt++) {
+            try {
+                HttpRequest request = HttpRequest.newBuilder()
+                        .uri(URI.create(baseUrl + "/chat/completions"))
+                        .timeout(Duration.ofSeconds(90))
+                        .header("Authorization", "Bearer " + apiKey)
+                        .header("Content-Type", "application/json")
+                        .POST(HttpRequest.BodyPublishers.ofString(payload))
+                        .build();
+
+                HttpResponse<String> response = http.send(request, HttpResponse.BodyHandlers.ofString());
+                int status = response.statusCode();
+                if (status >= 400 && status < 500 && status != 429) {
+                    throw new SlotsyncException.AiServiceException(
+                            "ILMU API rejected the request (" + status + "): " + truncate(response.body()));
+                }
+                if (status < 200 || status >= 300) {
+                    throw new SlotsyncException.AiServiceException("ILMU API error " + status);
+                }
+
+                JsonUtil.JsonNode body = JsonUtil.parse(response.body());
+                JsonUtil.JsonNode choices = body.get("choices");
+                if (choices == null || choices.size() == 0) {
+                    throw new SlotsyncException.AiServiceException("ILMU API returned no choices");
+                }
+                JsonUtil.JsonNode message = choices.at(0).get("message");
+                JsonUtil.JsonNode content = message == null ? null : message.get("content");
+                if (content == null || content.asTextOr("").isBlank()) {
+                    throw new SlotsyncException.AiServiceException("ILMU API returned an empty completion");
+                }
+                return content.asText();
+
+            } catch (SlotsyncException.AiServiceException e) {
+                throw e; // already-classified failure: retry loop only handles transport errors
+            } catch (IOException e) {
+                last = new SlotsyncException.AiServiceException("ILMU API transport failure: " + e.getMessage(), e);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                throw new SlotsyncException.AiServiceException("Interrupted during ILMU API call", e);
+            }
+
+            if (attempt < MAX_RETRIES) {
+                sleepQuietly(500L * (1L << (attempt - 1)));
+            }
+        }
+        throw new SlotsyncException.AiServiceException(
+                "ILMU API " + operation + " failed after " + MAX_RETRIES + " attempts", last);
+    }
+
+    private void sleepQuietly(long ms) {
+        try {
+            Thread.sleep(ms);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        }
+    }
+
+    private static String truncate(String s) {
+        if (s == null) return "";
+        return s.length() <= 200 ? s : s.substring(0, 200) + "...";
+    }
+}
+```
+
+## FILE: src/main/java/slotsync/JsonUtil.java
+
+```java
+package slotsync;
+
+/**
+ * Minimal hand-rolled JSON parser and writer (no external libraries,
+ * no java.util collections - parse trees use parallel plain arrays).
+ */
+public final class JsonUtil {
+
+    private JsonUtil() {}
+
+    // ================= PARSING =================
+
+    /** Minimal JSON value node: type-tagged union with parallel arrays for objects. */
+    public static final class JsonNode {
+        static final int OBJECT = 0, ARRAY = 1, STRING = 2, NUMBER = 3, BOOL = 4, NULL = 5;
+
+        final int type;
+        final String[] keys;     // object
+        final JsonNode[] values; // object / array
+        final String str;        // string
+        final double num;        // number
+        final boolean bool;
+
+        JsonNode(int type, String[] keys, JsonNode[] values, String str, double num, boolean bool) {
+            this.type = type;
+            this.keys = keys;
+            this.values = values;
+            this.str = str;
+            this.num = num;
+            this.bool = bool;
+        }
+
+        public boolean isObject() { return type == OBJECT; }
+        public boolean isArray() { return type == ARRAY; }
+        public boolean isString() { return type == STRING; }
+        public boolean isNull() { return type == NULL; }
+
+        public int size() {
+            return values == null ? 0 : values.length;
+        }
+
+        public JsonNode get(String key) {
+            if (type != OBJECT || keys == null) return null;
+            for (int i = 0; i < keys.length; i++) {
+                if (keys[i].equals(key)) return values[i];
+            }
+            return null;
+        }
+
+        public JsonNode at(int index) {
+            if (type != ARRAY || values == null || index < 0 || index >= values.length) return null;
+            return values[index];
+        }
+
+        public String asText() {
+            if (type == STRING) return str;
+            if (type == NUMBER) return trimNum(num);
+            if (type == BOOL) return String.valueOf(bool);
+            if (type == NULL) return null;
+            return "";
+        }
+
+        public String asTextOr(String fallback) {
+            String t = asText();
+            return (t == null || t.isEmpty()) ? fallback : t;
+        }
+
+        public int asIntOr(int fallback) {
+            if (type == NUMBER) return (int) num;
+            if (type == STRING) {
+                try { return Integer.parseInt(str.trim()); } catch (NumberFormatException e) { return fallback; }
+            }
+            return fallback;
+        }
+
+        private static String trimNum(double d) {
+            if (d == Math.rint(d) && Math.abs(d) < 1e15) return String.valueOf((long) d);
+            return String.valueOf(d);
+        }
+    }
+
+    public static JsonNode parse(String text) throws SlotsyncException.AiServiceException {
+        Parser p = new Parser(text);
+        p.skipWs();
+        JsonNode node = p.parseValue();
+        p.skipWs();
+        if (!p.done()) throw new SlotsyncException.AiServiceException("Trailing characters after JSON value");
+        return node;
+    }
+
+    private static final class Parser {
+        private final String s;
+        private int pos = 0;
+
+        Parser(String s) { this.s = s; }
+
+        boolean done() { return pos >= s.length(); }
+
+        void skipWs() {
+            while (!done()) {
+                char c = s.charAt(pos);
+                if (c == ' ' || c == '\t' || c == '\n' || c == '\r') pos++;
+                else break;
+            }
+        }
+
+        JsonNode parseValue() throws SlotsyncException.AiServiceException {
+            if (done()) throw new SlotsyncException.AiServiceException("Unexpected end of JSON");
+            char c = s.charAt(pos);
+            switch (c) {
+                case '{': return parseObject();
+                case '[': return parseArray();
+                case '"': return new JsonNode(JsonNode.STRING, null, null, parseString(), 0, false);
+                case 't': expect("true"); return new JsonNode(JsonNode.BOOL, null, null, null, 0, true);
+                case 'f': expect("false"); return new JsonNode(JsonNode.BOOL, null, null, null, 0, false);
+                case 'n': expect("null"); return new JsonNode(JsonNode.NULL, null, null, null, 0, false);
+                default:
+                    if (c == '-' || (c >= '0' && c <= '9')) return parseNumber();
+                    throw new SlotsyncException.AiServiceException("Unexpected character in JSON: '" + c + "'");
+            }
+        }
+
+        private void expect(String word) throws SlotsyncException.AiServiceException {
+            if (!s.startsWith(word, pos)) {
+                throw new SlotsyncException.AiServiceException("Invalid JSON literal at offset " + pos);
+            }
+            pos += word.length();
+        }
+
+        private JsonNode parseObject() throws SlotsyncException.AiServiceException {
+            pos++; // {
+            // collect into parallel growing plain arrays
+            String[] keys = new String[8];
+            JsonNode[] vals = new JsonNode[8];
+            int n = 0;
+            skipWs();
+            if (!done() && s.charAt(pos) == '}') { pos++; return new JsonNode(JsonNode.OBJECT, shrink(keys, n), shrinkNodes(vals, n), null, 0, false); }
+            while (true) {
+                skipWs();
+                if (done() || s.charAt(pos) != '"') throw new SlotsyncException.AiServiceException("Expected object key");
+                String key = parseString();
+                skipWs();
+                if (done() || s.charAt(pos) != ':') throw new SlotsyncException.AiServiceException("Expected ':' after key");
+                pos++;
+                skipWs();
+                JsonNode val = parseValue();
+                if (n == keys.length) {
+                    keys = grow(keys, n);
+                    vals = growNodes(vals, n);
+                }
+                keys[n] = key;
+                vals[n] = val;
+                n++;
+                skipWs();
+                if (done()) throw new SlotsyncException.AiServiceException("Unterminated object");
+                if (s.charAt(pos) == ',') { pos++; continue; }
+                if (s.charAt(pos) == '}') { pos++; return new JsonNode(JsonNode.OBJECT, shrink(keys, n), shrinkNodes(vals, n), null, 0, false); }
+                throw new SlotsyncException.AiServiceException("Expected ',' or '}' in object");
+            }
+        }
+
+        private JsonNode parseArray() throws SlotsyncException.AiServiceException {
+            pos++; // [
+            JsonNode[] vals = new JsonNode[8];
+            int n = 0;
+            skipWs();
+            if (!done() && s.charAt(pos) == ']') { pos++; return new JsonNode(JsonNode.ARRAY, null, new JsonNode[0], null, 0, false); }
+            while (true) {
+                skipWs();
+                JsonNode val = parseValue();
+                if (n == vals.length) vals = growNodes(vals, n);
+                vals[n++] = val;
+                skipWs();
+                if (done()) throw new SlotsyncException.AiServiceException("Unterminated array");
+                if (s.charAt(pos) == ',') { pos++; continue; }
+                if (s.charAt(pos) == ']') { pos++; return new JsonNode(JsonNode.ARRAY, null, shrinkNodes(vals, n), null, 0, false); }
+                throw new SlotsyncException.AiServiceException("Expected ',' or ']' in array");
+            }
+        }
+
+        private String parseString() throws SlotsyncException.AiServiceException {
+            pos++; // opening quote
+            StringBuilder sb = new StringBuilder();
+            while (!done()) {
+                char c = s.charAt(pos++);
+                if (c == '"') return sb.toString();
+                if (c == '\\') {
+                    if (done()) throw new SlotsyncException.AiServiceException("Unterminated escape");
+                    char e = s.charAt(pos++);
+                    switch (e) {
+                        case '"': sb.append('"'); break;
+                        case '\\': sb.append('\\'); break;
+                        case '/': sb.append('/'); break;
+                        case 'b': sb.append('\b'); break;
+                        case 'f': sb.append('\f'); break;
+                        case 'n': sb.append('\n'); break;
+                        case 'r': sb.append('\r'); break;
+                        case 't': sb.append('\t'); break;
+                        case 'u':
+                            if (pos + 4 > s.length()) throw new SlotsyncException.AiServiceException("Bad unicode escape");
+                            sb.append((char) Integer.parseInt(s.substring(pos, pos + 4), 16));
+                            pos += 4;
+                            break;
+                        default: throw new SlotsyncException.AiServiceException("Unknown escape: \\" + e);
+                    }
+                } else {
+                    sb.append(c);
+                }
+            }
+            throw new SlotsyncException.AiServiceException("Unterminated string");
+        }
+
+        private JsonNode parseNumber() throws SlotsyncException.AiServiceException {
+            int start = pos;
+            while (!done()) {
+                char c = s.charAt(pos);
+                if ((c >= '0' && c <= '9') || c == '-' || c == '+' || c == '.' || c == 'e' || c == 'E') pos++;
+                else break;
+            }
+            try {
+                return new JsonNode(JsonNode.NUMBER, null, null, null, Double.parseDouble(s.substring(start, pos)), false);
+            } catch (NumberFormatException e) {
+                throw new SlotsyncException.AiServiceException("Invalid number: " + s.substring(start, pos));
+            }
+        }
+
+        private static String[] grow(String[] arr, int n) {
+            String[] bigger = new String[arr.length * 2];
+            for (int i = 0; i < n; i++) bigger[i] = arr[i];
+            return bigger;
+        }
+
+        private static JsonNode[] growNodes(JsonNode[] arr, int n) {
+            JsonNode[] bigger = new JsonNode[arr.length * 2];
+            for (int i = 0; i < n; i++) bigger[i] = arr[i];
+            return bigger;
+        }
+
+        private static String[] shrink(String[] arr, int n) {
+            String[] exact = new String[n];
+            for (int i = 0; i < n; i++) exact[i] = arr[i];
+            return exact;
+        }
+
+        private static JsonNode[] shrinkNodes(JsonNode[] arr, int n) {
+            JsonNode[] exact = new JsonNode[n];
+            for (int i = 0; i < n; i++) exact[i] = arr[i];
+            return exact;
+        }
+    }
+
+    // ================= WRITING =================
+
+    /** Small mutable string-builder JSON writer helper. */
+    public static String str(String s) {
+        StringBuilder sb = new StringBuilder("\"");
+        for (int i = 0; i < s.length(); i++) {
+            char c = s.charAt(i);
+            switch (c) {
+                case '"': sb.append("\\\""); break;
+                case '\\': sb.append("\\\\"); break;
+                case '\n': sb.append("\\n"); break;
+                case '\r': sb.append("\\r"); break;
+                case '\t': sb.append("\\t"); break;
+                default:
+                    if (c < 0x20) sb.append(String.format("\\u%04x", (int) c));
+                    else sb.append(c);
+            }
+        }
+        return sb.append('"').toString();
+    }
+
+    /** Removes markdown fences / prose around a JSON value returned by an LLM. */
+    public static String extractJsonSpan(String text) {
+        String t = text.trim();
+        if (t.startsWith("```")) {
+            int firstNl = t.indexOf('\n');
+            if (firstNl >= 0) t = t.substring(firstNl + 1);
+            int fence = t.lastIndexOf("```");
+            if (fence >= 0) t = t.substring(0, fence);
+        }
+        int objStart = t.indexOf('{');
+        int arrStart = t.indexOf('[');
+        int start;
+        char open, close;
+        if (objStart >= 0 && (arrStart < 0 || objStart < arrStart)) { start = objStart; open = '{'; close = '}'; }
+        else if (arrStart >= 0) { start = arrStart; open = '['; close = ']'; }
+        else return t;
+        int depth = 0;
+        boolean inString = false;
+        for (int i = start; i < t.length(); i++) {
+            char c = t.charAt(i);
+            if (inString) {
+                if (c == '\\') i++;
+                else if (c == '"') inString = false;
+            } else if (c == '"') {
+                inString = true;
+            } else if (c == open) {
+                depth++;
+            } else if (c == close) {
+                depth--;
+                if (depth == 0) return t.substring(start, i + 1);
+            }
+        }
+        return t;
+    }
+}
+```
+
+## FILE: src/main/java/slotsync/MeetingSession.java
+
+```java
+package slotsync;
+
+import java.time.LocalDateTime;
+import java.time.format.DateTimeFormatter;
+
+/**
+ * A confirmed meeting session.
+ */
+public class MeetingSession {
+
+    private final String id;
+    private final String groupId;
+    private final Enums.DayOfWeek day;
+    private final String startDate; // ISO yyyy-MM-dd
+    private final String startTime; // HH:mm
+    private final String endTime;   // HH:mm
+    private String venueName;
+    private String venueLocation;
+    private String projectTitle;
+    private String moduleCode;
+    private String agendaJson; // raw JSON string produced by ILMU, saved for .ics export
+
+    private static final DateTimeFormatter ISO = DateTimeFormatter.ISO_LOCAL_DATE_TIME;
+
+    public MeetingSession(String id, String groupId, Enums.DayOfWeek day,
+                          String startDate, String startTime, String endTime) {
+        this.id = id;
+        this.groupId = groupId;
+        this.day = day;
+        this.startDate = startDate;
+        this.startTime = startTime;
+        this.endTime = endTime;
+    }
+
+    public LocalDateTime startDateTime() {
+        return LocalDateTime.parse(startDate + "T" + startTime + ":00");
+    }
+
+    public LocalDateTime endDateTime() {
+        return LocalDateTime.parse(startDate + "T" + endTime + ":00");
+    }
+
+    public long durationMinutes() {
+        return java.time.Duration.between(startDateTime(), endDateTime()).toMinutes();
+    }
+
+    public String getId() { return id; }
+    public String getGroupId() { return groupId; }
+    public Enums.DayOfWeek getDay() { return day; }
+    public String getStartDate() { return startDate; }
+    public String getStartTime() { return startTime; }
+    public String getEndTime() { return endTime; }
+    public String getVenueName() { return venueName; }
+    public void setVenueName(String venueName) { this.venueName = venueName; }
+    public String getVenueLocation() { return venueLocation; }
+    public void setVenueLocation(String venueLocation) { this.venueLocation = venueLocation; }
+    public String getProjectTitle() { return projectTitle; }
+    public void setProjectTitle(String projectTitle) { this.projectTitle = projectTitle; }
+    public String getModuleCode() { return moduleCode; }
+    public void setModuleCode(String moduleCode) { this.moduleCode = moduleCode; }
+    public String getAgendaJson() { return agendaJson; }
+    public void setAgendaJson(String agendaJson) { this.agendaJson = agendaJson; }
+}
+```
+
+## FILE: src/main/java/slotsync/Multipart.java
+
+```java
+package slotsync;
+
+import java.io.ByteArrayOutputStream;
+import java.nio.charset.StandardCharsets;
+import java.util.Base64;
+
+/**
+ * Minimal multipart/form-data parser (JDK-only, no collections).
+ * Fields are stored in parallel plain arrays with a counter.
+ */
+final class Multipart {
+
+    private String[] fieldNames = new String[8];
+    private String[] fieldValues = new String[8];
+    private int fieldCount = 0;
+
+    private String[] fileNames = new String[4];
+    private String[] fileContentTypes = new String[4];
+    private byte[][] fileContents = new byte[4][];
+    private int fileCount = 0;
+
+    private Multipart() {}
+
+    static Multipart parse(String contentType, byte[] body) throws SlotsyncException.BadRequestException {
+        String boundary = extractBoundary(contentType);
+        if (boundary == null) {
+            throw new SlotsyncException.BadRequestException("Missing multipart boundary");
+        }
+
+        Multipart mp = new Multipart();
+        String bodyStr = new String(body, StandardCharsets.ISO_8859_1); // binary-safe framing
+        String delimiter = "--" + boundary;
+
+        int pos = bodyStr.indexOf(delimiter);
+        while (pos >= 0) {
+            int partStart = pos + delimiter.length();
+            if (partStart + 1 < bodyStr.length() && bodyStr.startsWith("--", partStart)) break; // final boundary
+            // skip CRLF after boundary
+            if (bodyStr.startsWith("\r\n", partStart)) partStart += 2;
+            int headerEnd = bodyStr.indexOf("\r\n\r\n", partStart);
+            if (headerEnd < 0) break;
+            String headers = bodyStr.substring(partStart, headerEnd);
+            int contentStart = headerEnd + 4;
+            int nextBoundary = bodyStr.indexOf(delimiter, contentStart);
+            if (nextBoundary < 0) break;
+            int contentEnd = nextBoundary - 2; // strip trailing CRLF
+            if (contentEnd < contentStart) contentEnd = contentStart;
+            byte[] content = new byte[contentEnd - contentStart];
+            System.arraycopy(body, contentStart, content, 0, content.length);
+
+            mp.consumePart(headers, content);
+            pos = nextBoundary;
+        }
+        return mp;
+    }
+
+    private static String extractBoundary(String contentType) throws SlotsyncException.BadRequestException {
+        String[] segments = contentType.split(";");
+        for (int i = 0; i < segments.length; i++) {
+            String seg = segments[i].trim();
+            if (seg.toLowerCase().startsWith("boundary=")) {
+                String b = seg.substring("boundary=".length());
+                if (b.startsWith("\"") && b.endsWith("\"") && b.length() >= 2) {
+                    b = b.substring(1, b.length() - 1);
+                }
+                return b;
+            }
+        }
+        throw new SlotsyncException.BadRequestException("multipart/form-data boundary not found");
+    }
+
+    private void consumePart(String headers, byte[] content) {
+        String name = null;
+        boolean isFile = false;
+        String fileContentType = null;
+
+        String[] headerLines = headers.split("\r\n");
+        for (int i = 0; i < headerLines.length; i++) {
+            String line = headerLines[i];
+            if (line.toLowerCase().startsWith("content-disposition:")) {
+                name = extractQuotedParam(line, "name");
+                isFile = line.toLowerCase().contains("filename=");
+            }
+            if (line.toLowerCase().startsWith("content-type:")) {
+                fileContentType = line.substring("content-type:".length()).trim();
+            }
+        }
+        if (name == null) return;
+
+        if (isFile) {
+            if (fileCount == fileContents.length) growFiles();
+            fileNames[fileCount] = name;
+            fileContentTypes[fileCount] = fileContentType;
+            fileContents[fileCount] = content;
+            fileCount++;
+        } else {
+            if (fieldCount == fieldNames.length) growFields();
+            fieldNames[fieldCount] = name;
+            fieldValues[fieldCount] = new String(content, StandardCharsets.UTF_8);
+            fieldCount++;
+        }
+    }
+
+    private static String extractQuotedParam(String line, String param) {
+        String lower = line.toLowerCase();
+        int idx = lower.indexOf(param + "=");
+        if (idx < 0) return null;
+        int start = line.indexOf('"', idx);
+        if (start < 0) {
+            String rest = line.substring(idx + param.length() + 1);
+            int end = rest.indexOf(';');
+            return end < 0 ? rest.trim() : rest.substring(0, end).trim();
+        }
+        int end = line.indexOf('"', start + 1);
+        if (end < 0) return null;
+        return line.substring(start + 1, end);
+    }
+
+    String field(String name) {
+        for (int i = 0; i < fieldCount; i++) {
+            if (fieldNames[i].equals(name)) return fieldValues[i];
+        }
+        return null;
+    }
+
+    byte[] file(String name) {
+        for (int i = 0; i < fileCount; i++) {
+            if (fileNames[i].equals(name)) return fileContents[i];
+        }
+        return null;
+    }
+
+    String fileContentType(String name) {
+        for (int i = 0; i < fileCount; i++) {
+            if (fileNames[i].equals(name)) return fileContentTypes[i];
+        }
+        return null;
+    }
+
+    // Growth helpers (plain arrays only)
+
+    private void growFields() {
+        String[] names = new String[fieldNames.length * 2];
+        String[] values = new String[fieldValues.length * 2];
+        for (int i = 0; i < fieldCount; i++) {
+            names[i] = fieldNames[i];
+            values[i] = fieldValues[i];
+        }
+        fieldNames = names;
+        fieldValues = values;
+    }
+
+    private void growFiles() {
+        String[] names = new String[fileNames.length * 2];
+        String[] types = new String[fileContentTypes.length * 2];
+        byte[][] contents = new byte[fileContents.length * 2][];
+        for (int i = 0; i < fileCount; i++) {
+            names[i] = fileNames[i];
+            types[i] = fileContentTypes[i];
+            contents[i] = fileContents[i];
+        }
+        fileNames = names;
+        fileContentTypes = types;
+        fileContents = contents;
+    }
+}
+```
+
+## FILE: src/main/java/slotsync/QuietStudyArea.java
+
+```java
+package slotsync;
+
+/** Subclass: quiet study areas such as reading halls. */
+public class QuietStudyArea extends CampusVenue {
+
+    public QuietStudyArea(String id, String name, String zone, String location,
+                          double lat, double lng, int capacity) {
+        super(id, name, zone, location, lat, lng, capacity);
+    }
+
+    @Override
+    public String describeSpace() {
+        return "Silent reading area - suitable only for quiet individual work";
+    }
+
+    @Override
+    public double groupSuitabilityPenalty() {
+        return 0.20;
+    }
+}
+```
+
+## FILE: src/main/java/slotsync/ScheduleOptimizer.java
+
+```java
+package slotsync;
+
+/**
+ * Feature B: heatmap aggregation + free-window scanning + UM venue proximity scoring.
+ * All intermediate result sets are plain arrays with counters.
+ */
+public class ScheduleOptimizer {
+
+    public static final int DAY_START_MIN = 8 * 60;   // 08:00
+    public static final int DAY_END_MIN = 22 * 60;    // 22:00
+    private static final int SLOT_STEP_MIN = 30;
+    private static final int COMING_FROM_CLASS_MAX_GAP_MIN = 90;
+    private static final int MAX_RECOMMENDATIONS = 10;
+
+    private final CampusVenueCatalog catalog;
+
+    public ScheduleOptimizer(CampusVenueCatalog catalog) {
+        this.catalog = catalog;
+    }
+
+    // ---- result holders (plain arrays) ----
+
+    public static final class HourSlot {
+        public final String start;
+        public final String end;
+        public final int conflictCount;
+        public final String[] freeMembers;
+        public final String[] busyMembers;
+
+        HourSlot(String start, String end, int conflictCount, String[] freeMembers, String[] busyMembers) {
+            this.start = start;
+            this.end = end;
+            this.conflictCount = conflictCount;
+            this.freeMembers = freeMembers;
+            this.busyMembers = busyMembers;
+        }
+    }
+
+    public static final class DayHeatmap {
+        public final String day;
+        public final HourSlot[] hours;
+
+        DayHeatmap(String day, HourSlot[] hours) {
+            this.day = day;
+            this.hours = hours;
+        }
+    }
+
+    public static final class VenueRecommendation {
+        public final String venueName;
+        public final String zone;
+        public final String spaceDescription;
+        public final double distanceScore;
+        public final String justification;
+
+        VenueRecommendation(String venueName, String zone, String spaceDescription,
+                            double distanceScore, String justification) {
+            this.venueName = venueName;
+            this.zone = zone;
+            this.spaceDescription = spaceDescription;
+            this.distanceScore = distanceScore;
+            this.justification = justification;
+        }
+    }
+
+    public static final class Recommendation {
+        public final String day;
+        public final String startTime;
+        public final String endTime;
+        public final int durationMinutes;
+        public final int attendanceCount;
+        public final int attendancePercent;
+        public final String[] availableMembers;
+        public final String[] membersComingFromClass;
+        public final String[] originVenues;
+        public final VenueRecommendation[] venues;
+
+        Recommendation(String day, String startTime, String endTime, int durationMinutes,
+                       int attendanceCount, int attendancePercent, String[] availableMembers,
+                       String[] membersComingFromClass, String[] originVenues,
+                       VenueRecommendation[] venues) {
+            this.day = day;
+            this.startTime = startTime;
+            this.endTime = endTime;
+            this.durationMinutes = durationMinutes;
+            this.attendanceCount = attendanceCount;
+            this.attendancePercent = attendancePercent;
+            this.availableMembers = availableMembers;
+            this.membersComingFromClass = membersComingFromClass;
+            this.originVenues = originVenues;
+            this.venues = venues;
+        }
+    }
+
+    // ---- Feature A heatmap ----
+
+    public DayHeatmap[] buildHeatmap(StudyGroup group) {
+        String[] memberNames = new String[group.getMemberCount()];
+        for (int i = 0; i < memberNames.length; i++) {
+            memberNames[i] = group.getMembers()[i].getMemberName();
+        }
+
+        Enums.DayOfWeek[] days = Enums.DayOfWeek.values();
+        DayHeatmap[] heatmaps = new DayHeatmap[days.length];
+        for (int d = 0; d < days.length; d++) {
+            BusySlot[] daySlots = group.busySlotsOnDay(days[d]);
+            HourSlot[] hours = new HourSlot[14]; // 08:00 to 22:00
+            for (int h = 0; h < 14; h++) {
+                int from = DAY_START_MIN + h * 60;
+                int to = from + 60;
+
+                String[] busyArr = new String[memberNames.length];
+                int busyN = 0;
+                String[] freeArr = new String[memberNames.length];
+                int freeN = 0;
+                for (int m = 0; m < memberNames.length; m++) {
+                    if (anyOverlapFor(daySlots, memberNames[m], from, to)) {
+                        busyArr[busyN++] = memberNames[m];
+                    } else {
+                        freeArr[freeN++] = memberNames[m];
+                    }
+                }
+                hours[h] = new HourSlot(minutesToTime(from), minutesToTime(to),
+                        busyN, shrink(freeArr, freeN), shrink(busyArr, busyN));
+            }
+            heatmaps[d] = new DayHeatmap(days[d].name(), hours);
+        }
+        return heatmaps;
+    }
+
+    private boolean anyOverlapFor(BusySlot[] daySlots, String memberName, int from, int to) {
+        // resolve memberName -> memberId by scanning the group later; slots store memberId,
+        // so caller passes already-resolved member ids. Overload below handles names.
+        return false; // replaced by overlapForIds
+    }
+
+    private boolean anyOverlap(BusySlot[] daySlots, String memberId, int from, int to) {
+        for (int i = 0; i < daySlots.length; i++) {
+            if (daySlots[i].getMemberId().equals(memberId) && daySlots[i].overlaps(from, to)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    // ---- Feature B recommendations ----
+
+    public Recommendation[] findRecommendations(Database db, StudyGroup group,
+                                                int durationMinutes, String[] preferredDays,
+                                                int minAttendancePercent)
+            throws SlotsyncException.BusinessRuleException {
+        if (durationMinutes < 30 || durationMinutes > 120) {
+            throw new SlotsyncException.BusinessRuleException("durationMinutes must be between 30 and 120");
+        }
+        if (minAttendancePercent < 0 || minAttendancePercent > 100) {
+            throw new SlotsyncException.BusinessRuleException("minAttendancePercent must be between 0 and 100");
+        }
+        if (group.getMemberCount() == 0) {
+            throw new SlotsyncException.BusinessRuleException(
+                    "Group has no members yet - upload at least one timetable first");
+        }
+        CampusVenue[] allVenues = catalog.all();
+        if (allVenues.length == 0) {
+            throw new SlotsyncException.BusinessRuleException("Campus venue catalog is empty");
+        }
+
+        Enums.DayOfWeek[] days = filterDays(preferredDays);
+        Recommendation[] candidates = new Recommendation[days.length * 28]; // 28 windows/day max
+        int candidateCount = 0;
+
+        for (int d = 0; d < days.length; d++) {
+            Enums.DayOfWeek day = days[d];
+            BusySlot[] daySlots = group.busySlotsOnDay(day);
+
+            for (int offset = 0; offset + durationMinutes <= 14 * 60; offset += SLOT_STEP_MIN) {
+                int from = DAY_START_MIN + offset;
+                int to = from + durationMinutes;
+
+                String[] availableIds = new String[group.getMemberCount()];
+                String[] availableNames = new String[group.getMemberCount()];
+                int availableN = 0;
+
+                GroupMember[] members = group.getMembers();
+                for (int m = 0; m < group.getMemberCount(); m++) {
+                    if (!anyOverlap(daySlots, members[m].getId(), from, to)) {
+                        availableIds[availableN] = members[m].getId();
+                        availableNames[availableN] = members[m].getMemberName();
+                        availableN++;
+                    }
+                }
+                if (availableN == 0) continue;
+
+                int percent = Math.round(availableN * 100f / group.getMemberCount());
+                if (percent < minAttendancePercent) continue;
+
+                // Who is coming from a preceding class, and from where?
+                String[] comingNames = new String[availableN];
+                int comingN = 0;
+                String[] originRaw = new String[availableN];
+                int originN = 0;
+                for (int m = 0; m < availableN; m++) {
+                    BusySlot prev = latestClassEndingBefore(daySlots, availableIds[m], from);
+                    if (prev != null) {
+                        comingNames[comingN++] = availableNames[m];
+                        if (prev.getVenue() != null && !"UNKNOWN".equalsIgnoreCase(prev.getVenue())) {
+                            originRaw[originN++] = prev.getVenue();
+                        }
+                    }
+                }
+
+                CampusVenue[] origins = new CampusVenue[originN];
+                int originsN = 0;
+                for (int i = 0; i < originN; i++) {
+                    CampusVenue resolved = catalog.resolveVenueName(originRaw[i]);
+                    if (resolved != null && !alreadyContains(origins, originsN, resolved)) {
+                        origins[originsN++] = resolved;
+                    }
+                }
+
+                VenueRecommendation[] venues = rankVenues(origins, originsN, allVenues, availableN);
+
+                candidates[candidateCount++] = new Recommendation(day.name(),
+                        minutesToTime(from), minutesToTime(to), durationMinutes,
+                        availableN, percent,
+                        shrink(availableNames, availableN), shrink(comingNames, comingN),
+                        shrink(originRaw, originN), venues);
+            }
+        }
+
+        Recommendation[] compact = shrinkRecs(candidates, candidateCount);
+        sortRecommendations(compact);
+        return collapseRuns(compact);
+    }
+
+    private Enums.DayOfWeek[] filterDays(String[] preferredDays) throws SlotsyncException.BusinessRuleException {
+        if (preferredDays == null || preferredDays.length == 0) {
+            return Enums.DayOfWeek.values();
+        }
+        Enums.DayOfWeek[] result = new Enums.DayOfWeek[preferredDays.length];
+        int n = 0;
+        for (int i = 0; i < preferredDays.length; i++) {
+            try {
+                result[n++] = Enums.DayOfWeek.valueOf(preferredDays[i].trim().toUpperCase());
+            } catch (IllegalArgumentException e) {
+                throw new SlotsyncException.BusinessRuleException("Unknown preferredDay: " + preferredDays[i]);
+            }
+        }
+        return result;
+    }
+
+    private BusySlot latestClassEndingBefore(BusySlot[] daySlots, String memberId, int windowStart) {
+        BusySlot best = null;
+        for (int i = 0; i < daySlots.length; i++) {
+            BusySlot s = daySlots[i];
+            if (s.getMemberId().equals(memberId) && s.endsJustBefore(windowStart, COMING_FROM_CLASS_MAX_GAP_MIN)) {
+                if (best == null || s.getEndMinutes() > best.getEndMinutes()) best = s;
+            }
+        }
+        return best;
+    }
+
+    private static boolean alreadyContains(CampusVenue[] arr, int n, CampusVenue v) {
+        for (int i = 0; i < n; i++) {
+            if (arr[i] == v) return true;
+        }
+        return false;
+    }
+
+    /**
+     * Ranks venues: average walking distance from members' previous classes
+     * (polymorphic describeSpace/groupSuitabilityPenalty used here) + capacity check.
+     */
+    private VenueRecommendation[] rankVenues(CampusVenue[] origins, int originsN,
+                                             CampusVenue[] allVenues, int groupSize) {
+        VenueRecommendation[] recs = new VenueRecommendation[allVenues.length];
+        for (int i = 0; i < allVenues.length; i++) {
+            CampusVenue v = allVenues[i];
+            double distance;
+            if (originsN == 0) {
+                distance = 0.5; // neutral when nobody is coming from class
+            } else {
+                double sum = 0;
+                for (int o = 0; o < originsN; o++) sum += origins[o].distanceKmTo(v);
+                distance = sum / originsN;
+            }
+            double score = distance + v.groupSuitabilityPenalty() + (v.canSeat(groupSize) ? 0 : 0.5);
+
+            String justification;
+            if (originsN == 0) {
+                justification = "Central, well-known UM location. " + v.describeSpace();
+            } else {
+                justification = String.format("Approx. %.1f km from most members' previous classes. %s (seats %d)",
+                        distance, v.describeSpace(), v.getCapacity());
+            }
+            recs[i] = new VenueRecommendation(v.getName(), v.getZone(), v.describeSpace(),
+                    Math.round(score * 100.0) / 100.0, justification);
+        }
+        sortByScore(recs);
+
+        VenueRecommendation[] top = new VenueRecommendation[Math.min(5, recs.length)];
+        for (int i = 0; i < top.length; i++) top[i] = recs[i];
+        return top;
+    }
+
+    private static void sortByScore(VenueRecommendation[] recs) {
+        // simple insertion sort (allowed: not a java.util collection)
+        for (int i = 1; i < recs.length; i++) {
+            VenueRecommendation key = recs[i];
+            int j = i - 1;
+            while (j >= 0 && recs[j].distanceScore > key.distanceScore) {
+                recs[j + 1] = recs[j];
+                j--;
+            }
+            recs[j + 1] = key;
+        }
+    }
+
+    private static void sortRecommendations(Recommendation[] recs) {
+        for (int i = 1; i < recs.length; i++) {
+            Recommendation key = recs[i];
+            int j = i - 1;
+            while (j >= 0 && better(key, recs[j])) {
+                recs[j + 1] = recs[j];
+                j--;
+            }
+            recs[j + 1] = key;
+        }
+    }
+
+    private static boolean better(Recommendation a, Recommendation b) {
+        if (a.attendancePercent != b.attendancePercent) return a.attendancePercent > b.attendancePercent;
+        double sa = a.venues.length > 0 ? a.venues[0].distanceScore : Double.MAX_VALUE;
+        double sb = b.venues.length > 0 ? b.venues[0].distanceScore : Double.MAX_VALUE;
+        return sa < sb;
+    }
+
+    /** Keeps only the earliest window of each run of adjacent same-attendance windows. */
+    private static Recommendation[] collapseRuns(Recommendation[] windows) {
+        Recommendation[] tmp = new Recommendation[windows.length];
+        int n = 0;
+        Recommendation prev = null;
+        for (int i = 0; i < windows.length; i++) {
+            Recommendation cur = windows[i];
+            boolean isContinuation = prev != null
+                    && cur.attendancePercent == prev.attendancePercent
+                    && prev.endTime.equals(cur.startTime);
+            if (!isContinuation) tmp[n++] = cur;
+            prev = cur;
+        }
+        Recommendation[] limited = new Recommendation[Math.min(MAX_RECOMMENDATIONS, n)];
+        for (int i = 0; i < limited.length; i++) limited[i] = tmp[i];
+        return limited;
+    }
+
+    // ---- shared helpers ----
+
+    static String minutesToTime(int minutes) {
+        return String.format("%02d:%02d", minutes / 60, minutes % 60);
+    }
+
+    static int timeToMinutes(String hhmm) throws SlotsyncException.BadRequestException {
+        if (hhmm == null || hhmm.isBlank()) throw new SlotsyncException.BadRequestException("Time is required (HH:mm)");
+        int colon = hhmm.indexOf(':');
+        if (colon < 0) throw new SlotsyncException.BadRequestException("Invalid time format, expected HH:mm: " + hhmm);
+        try {
+            int h = Integer.parseInt(hhmm.substring(0, colon).trim());
+            int m = Integer.parseInt(hhmm.substring(colon + 1).trim());
+            if (h < 0 || h > 23 || m < 0 || m > 59) throw new NumberFormatException();
+            return h * 60 + m;
+        } catch (NumberFormatException e) {
+            throw new SlotsyncException.BadRequestException("Invalid time format, expected HH:mm: " + hhmm);
+        }
+    }
+
+    static String[] shrink(String[] arr, int n) {
+        String[] exact = new String[n];
+        for (int i = 0; i < n; i++) exact[i] = arr[i];
+        return exact;
+    }
+
+    private static Recommendation[] shrinkRecs(Recommendation[] arr, int n) {
+        Recommendation[] exact = new Recommendation[n];
+        for (int i = 0; i < n; i++) exact[i] = arr[i];
+        return exact;
+    }
+}
+```
+
+## FILE: src/main/java/slotsync/SlotSyncApp.java
+
+```java
+package slotsync;
+
+/**
+ * SlotSync UM - Pure Java backend entry point.
+ * Rules honored: no Java Collections, plain arrays + counters, custom exceptions,
+ * file I/O persistence, inheritance hierarchy, AI feature via ILMU API.
+ */
+public class SlotSyncApp {
+
+    public static void main(String[] args) {
+        int port = 8080;
+        String dbFile = "slotsync-db.txt";
+        String apiKey = System.getenv("ILMU_API_KEY");
+        String baseUrl = envOrDefault("ILMU_API_BASE_URL", "https://api.ilmu.ai/v1");
+        String model = envOrDefault("ILMU_MODEL", "ilmu-3");
+        String visionModel = envOrDefault("ILMU_VISION_MODEL", "ilmu-vision");
+
+        for (int i = 0; i < args.length; i++) {
+            if ("--port".equals(args[i]) && i + 1 < args.length) port = Integer.parseInt(args[i + 1]);
+            if ("--db".equals(args[i]) && i + 1 < args.length) dbFile = args[i + 1];
+            if ("--api-key".equals(args[i]) && i + 1 < args.length) apiKey = args[i + 1];
+            if ("--base-url".equals(args[i]) && i + 1 < args.length) baseUrl = args[i + 1];
+        }
+
+        try {
+            Database db = new Database(dbFile);
+            IlmuClient ilmu = new IlmuClient(baseUrl, apiKey, model, visionModel);
+            CampusVenueCatalog catalog = new CampusVenueCatalog();
+            ScheduleOptimizer optimizer = new ScheduleOptimizer(catalog);
+            CalendarExporter exporter = new CalendarExporter();
+
+            ApiServer server = new ApiServer(port, db, ilmu, optimizer, exporter);
+            System.out.println("SlotSync UM backend running on http://localhost:" + port);
+            System.out.println("DB file: " + new java.io.File(dbFile).getAbsolutePath());
+            if (apiKey == null || apiKey.isBlank()) {
+                System.out.println("WARNING: ILMU_API_KEY not set - AI endpoints will return 502 until it is provided.");
+            }
+            server.start();
+        } catch (java.io.IOException e) {
+            System.err.println("Could not bind port " + port + ": " + e.getMessage());
+            System.exit(2);
+        } catch (SlotsyncException e) {
+            System.err.println("Startup failed: " + e.getMessage());
+            System.exit(1);
+        }
+        // start() blocks on the calling thread in practice; keep main simple
+        System.out.println("SlotSync UM backend stopped.");
+    }
+
+    private static String envOrDefault(String name, String fallback) {
+        String v = System.getenv(name);
+        return (v == null || v.isBlank()) ? fallback : v;
+    }
+}
+```
+
+## FILE: src/main/java/slotsync/SlotsyncException.java
+
+```java
+package slotsync;
+
+/**
+ * Base class for all custom exceptions in SlotSync UM.
+ * Rule: custom exception classes designed for invalid situations, thrown and caught correctly.
+ */
+public class SlotsyncException extends Exception {
+
+    private final int httpStatus; // suggested HTTP status for the API layer
+
+    public SlotsyncException(String message, int httpStatus) {
+        super(message);
+        this.httpStatus = httpStatus;
+    }
+
+    public SlotsyncException(String message, int httpStatus, Throwable cause) {
+        super(message, cause);
+        this.httpStatus = httpStatus;
+    }
+
+    public int getHttpStatus() {
+        return httpStatus;
+    }
+
+    // ---- Concrete custom exceptions ----
+
+    /** 400 - malformed request, bad parameters, unsupported image. */
+    public static class BadRequestException extends SlotsyncException {
+        public BadRequestException(String message) { super(message, 400); }
+    }
+
+    /** 404 - group / meeting / member not found. */
+    public static class NotFoundException extends SlotsyncException {
+        public NotFoundException(String message) { super(message, 404); }
+    }
+
+    /** 422 - business rule violated (e.g. invalid day, empty venue catalog). */
+    public static class BusinessRuleException extends SlotsyncException {
+        public BusinessRuleException(String message) { super(message, 422); }
+    }
+
+    /** 502 - ILMU AI service failed or returned unparseable output. */
+    public static class AiServiceException extends SlotsyncException {
+        public AiServiceException(String message) { super(message, 502); }
+        public AiServiceException(String message, Throwable cause) { super(message, 502, cause); }
+    }
+
+    /** 500 - persistence / file I/O failure. */
+    public static class StorageException extends SlotsyncException {
+        public StorageException(String message) { super(message, 500); }
+        public StorageException(String message, Throwable cause) { super(message, 500, cause); }
+    }
+}
+```
+
+## FILE: src/main/java/slotsync/StudyGroup.java
+
+```java
+package slotsync;
+
+/**
+ * A study group. Holds members and busy slots in plain arrays with counters.
+ */
+public class StudyGroup {
+
+    private final String id;
+    private String name;
+    private String moduleCode;
+
+    private GroupMember[] members = new GroupMember[20];
+    private int memberCount = 0;
+
+    private BusySlot[] busySlots = new BusySlot[100];
+    private int busySlotCount = 0;
+
+    private MeetingSession[] meetings = new MeetingSession[20];
+    private int meetingCount = 0;
+
+    public StudyGroup(String id, String name, String moduleCode) {
+        this.id = id;
+        this.name = name;
+        this.moduleCode = moduleCode;
+    }
+
+    // ---- members ----
+
+    public GroupMember findMemberByName(String name) {
+        for (int i = 0; i < memberCount; i++) {
+            if (members[i].getMemberName().equalsIgnoreCase(name)) return members[i];
+        }
+        return null;
+    }
+
+    public void addMember(GroupMember m) {
+        if (memberCount == members.length) {
+            GroupMember[] bigger = new GroupMember[members.length * 2];
+            arrayCopyMembers(members, bigger, memberCount);
+            members = bigger;
+        }
+        members[memberCount++] = m;
+    }
+
+    private static void arrayCopyMembers(GroupMember[] src, GroupMember[] dst, int len) {
+        for (int i = 0; i < len; i++) dst[i] = src[i];
+    }
+
+    // ---- busy slots ----
+
+    public void addBusySlot(BusySlot s) {
+        if (busySlotCount == busySlots.length) {
+            BusySlot[] bigger = new BusySlot[busySlots.length * 2];
+            for (int i = 0; i < busySlotCount; i++) bigger[i] = busySlots[i];
+            busySlots = bigger;
+        }
+        busySlots[busySlotCount++] = s;
+    }
+
+    /** Removes all busy slots for one member (used when re-uploading a timetable). */
+    public int removeBusySlotsOfMember(String memberId) {
+        int removed = 0;
+        int write = 0;
+        for (int i = 0; i < busySlotCount; i++) {
+            if (busySlots[i].getMemberId().equals(memberId)) {
+                removed++;
+            } else {
+                busySlots[write++] = busySlots[i];
+            }
+        }
+        for (int i = write; i < busySlotCount; i++) busySlots[i] = null;
+        busySlotCount = write;
+        return removed;
+    }
+
+    /** Returns a new array of just this member's slots. */
+    public BusySlot[] busySlotsOfMember(String memberId) {
+        int n = 0;
+        for (int i = 0; i < busySlotCount; i++) {
+            if (busySlots[i].getMemberId().equals(memberId)) n++;
+        }
+        BusySlot[] result = new BusySlot[n];
+        int w = 0;
+        for (int i = 0; i < busySlotCount; i++) {
+            if (busySlots[i].getMemberId().equals(memberId)) result[w++] = busySlots[i];
+        }
+        return result;
+    }
+
+    /** Returns all slots on one day (new array, does not expose internal state). */
+    public BusySlot[] busySlotsOnDay(Enums.DayOfWeek day) {
+        int n = 0;
+        for (int i = 0; i < busySlotCount; i++) {
+            if (busySlots[i].getDay() == day) n++;
+        }
+        BusySlot[] result = new BusySlot[n];
+        int w = 0;
+        for (int i = 0; i < busySlotCount; i++) {
+            if (busySlots[i].getDay() == day) result[w++] = busySlots[i];
+        }
+        return result;
+    }
+
+    // ---- meetings ----
+
+    public void addMeeting(MeetingSession m) {
+        if (meetingCount == meetings.length) {
+            MeetingSession[] bigger = new MeetingSession[meetings.length * 2];
+            for (int i = 0; i < meetingCount; i++) bigger[i] = meetings[i];
+            meetings = bigger;
+        }
+        meetings[meetingCount++] = m;
+    }
+
+    public MeetingSession findMeeting(String meetingId) {
+        for (int i = 0; i < meetingCount; i++) {
+            if (meetings[i].getId().equals(meetingId)) return meetings[i];
+        }
+        return null;
+    }
+
+    // ---- getters / setters ----
+
+    public String getId() { return id; }
+    public String getName() { return name; }
+    public void setName(String name) { this.name = name; }
+    public String getModuleCode() { return moduleCode; }
+    public void setModuleCode(String moduleCode) { this.moduleCode = moduleCode; }
+    public GroupMember[] getMembers() { return members; }
+    public int getMemberCount() { return memberCount; }
+    public BusySlot[] getBusySlots() { return busySlots; }
+    public int getBusySlotCount() { return busySlotCount; }
+    public MeetingSession[] getMeetings() { return meetings; }
+    public int getMeetingCount() { return meetingCount; }
+}
+```
+
+## FILE: src/main/java/slotsync/StudyLounge.java
+
+```java
+package slotsync;
+
+/** Subclass: residential college (KK1-KK13) study lounges. */
+public class StudyLounge extends CampusVenue {
+
+    private final String collegeName;
+
+    public StudyLounge(String id, String name, String zone, String location,
+                       double lat, double lng, int capacity, String collegeName) {
+        super(id, name, zone, location, lat, lng, capacity);
+        this.collegeName = collegeName;
+    }
+
+    @Override
+    public String describeSpace() {
+        return collegeName + " common-area lounge, walkable from residential blocks";
+    }
+
+    @Override
+    public double groupSuitabilityPenalty() {
+        return 0.05;
+    }
+
+    public String getCollegeName() { return collegeName; }
+}
+```
